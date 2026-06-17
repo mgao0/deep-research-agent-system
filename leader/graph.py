@@ -8,7 +8,7 @@ Pipeline:
 import os
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-import asyncpg
+import psycopg
 
 from leader.nodes import (
     LeaderState,
@@ -22,7 +22,7 @@ from leader.nodes import (
 async def build_graph():
     """Build and compile the leader graph with Postgres checkpointer."""
 
-    conn = await asyncpg.connect(os.environ["DB_URL"])
+    conn = await psycopg.AsyncConnection.connect(os.environ["DB_URL"])
     checkpointer = AsyncPostgresSaver(conn)
     await checkpointer.setup()
 

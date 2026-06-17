@@ -18,7 +18,7 @@ from shared.db import get_pool, close_pool, insert_run, now
 from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
-    watch_for_lease, renew_lease_loop, reconcile_after_failover,
+    watch_for_lease, renew_lease_loop, reconcile_after_failover, patch_pod_role,
 )
 
 
@@ -199,6 +199,7 @@ async def run_leader_election():
     while True:
         # wait until we acquire the lease
         await watch_for_lease(POD_NAME)
+        await patch_pod_role(POD_NAME, "active")
         _is_active_leader = True
 
         try:
@@ -208,6 +209,7 @@ async def run_leader_election():
             # lost the lease — step down
             print(f"[Leader] {e}")
             _is_active_leader = False
+            await patch_pod_role(POD_NAME, "standby")
             # loop back to watch_for_lease
 
 

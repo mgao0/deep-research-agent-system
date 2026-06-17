@@ -8,7 +8,7 @@ Pipeline:
 
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-import asyncpg
+import psycopg
 import os
 
 from sub_agent.nodes import (
@@ -25,7 +25,7 @@ from sub_agent.nodes import (
 async def build_graph():
     """Build and compile the sub-agent graph with Postgres checkpointer."""
 
-    conn = await asyncpg.connect(os.environ["DB_URL"])
+    conn = await psycopg.AsyncConnection.connect(os.environ["DB_URL"])
     checkpointer = AsyncPostgresSaver(conn)
     await checkpointer.setup()
 

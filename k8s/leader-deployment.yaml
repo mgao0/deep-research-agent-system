@@ -83,10 +83,10 @@ spec:
 
         resources:
           requests:
-            cpu: "500m"
+            cpu: "200m"
             memory: "512Mi"
           limits:
-            cpu: "1000m"
+            cpu: "500m"
             memory: "1Gi"
 
         # liveness probe — detects stuck leader (not just crashed)
@@ -178,6 +178,10 @@ rules:
 - apiGroups: ["batch"]
   resources: ["jobs"]
   verbs: ["create", "get", "list", "delete"]
+# pod labeling for active/standby role
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "patch"]
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -203,6 +207,7 @@ spec:
   type: LoadBalancer
   selector:
     app: leader-agent
+    role: active
   ports:
   - port: 8080
     targetPort: 8080

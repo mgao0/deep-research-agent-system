@@ -26,6 +26,34 @@ LEASE_NAME              = os.environ.get("LEASE_NAME",      "research-leader-lea
 LEASE_NAMESPACE         = os.environ.get("K8S_NAMESPACE",   "research")
 
 
+# ── Pod role labeling ─────────────────────────────────────────────────────────
+
+async def patch_pod_role(pod_name: str, role: str) -> None:
+    """
+    Patch this pod's 'role' label to 'active' or 'standby'.
+    The Service selector uses role=active so only the active leader receives traffic.
+    """
+    from kubernetes import client as k8s_client, config as k8s_config
+    import asyncio
+
+    try:
+        k8s_config.load_incluster_config()
+    except Exception:
+        k8s_config.load_kube_config()
+
+    v1 = k8s_client.CoreV1Api()
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(
+        None,
+        lambda: v1.patch_namespaced_pod(
+            name=pod_name,
+            namespace=LEASE_NAMESPACE,
+            body={"metadata": {"labels": {"role": role}}},
+        ),
+    )
+    print(f"[Leader] Pod {pod_name} labeled role={role}")
+
+
 # ── K8s Lease ──────────────────────────────────────────────────────────────────
 
 def _get_k8s_coordination_client():
