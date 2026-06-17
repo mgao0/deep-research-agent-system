@@ -1,0 +1,236 @@
+"""
+Leader entry point.
+- Runs leader election via K8s lease
+- Active leader: runs LangGraph research workflow
+- Standby leader: watches lease, takes over on failover
+- Exposes /health and /ready endpoints for K8s liveness/readiness probes
+"""
+
+import os
+import asyncio
+import uuid
+
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from shared.db import get_pool, close_pool, insert_run, now
+from leader.graph import build_graph
+from leader.nodes import initial_leader_state, LeaderState
+from leader.failover import (
+    watch_for_lease, renew_lease_loop, reconcile_after_failover,
+)
+
+
+POD_NAME = os.environ.get("POD_NAME", f"leader-local-{uuid.uuid4().hex[:6]}")
+
+# global state for health check
+_is_ready = False
+_is_active_leader = False
+
+
+# ── FastAPI app ────────────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _is_ready
+    await get_pool()
+    _is_ready = True
+    yield
+    await close_pool()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/health")
+async def liveness():
+    """
+    K8s liveness probe.
+    Returns 200 while process is alive and not stuck.
+    If this endpoint stops responding, K8s will restart the pod.
+    """
+    return {"status": "alive", "pod": POD_NAME}
+
+
+@app.get("/ready")
+async def readiness():
+    """
+    K8s readiness probe.
+    Returns 200 only when DB is connected and pod is ready.
+    K8s removes pod from service if this returns non-200.
+    """
+    if not _is_ready:
+        raise HTTPException(status_code=503, detail="not ready")
+    try:
+        pool = await get_pool()
+        await pool.fetchval("SELECT 1")
+        return {"status": "ready", "pod": POD_NAME, "active": _is_active_leader}
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+# ── Research API ───────────────────────────────────────────────────────────────
+
+class ResearchRequest(BaseModel):
+    query: str
+
+
+class ResearchSubmitResponse(BaseModel):
+    run_id: str
+    query: str
+    message: str
+
+
+async def _run_research_graph(leader_run_id: str, thread_id: str, query: str) -> None:
+    """Background task — runs the full research graph and writes synthesis to DB."""
+    from shared.db import complete_run_with_result, fail_run
+    from shared.models import FailureReason
+    try:
+        graph = await build_graph()
+        config = {"configurable": {"thread_id": thread_id}}
+        result = await graph.ainvoke(
+            initial_leader_state(query, leader_run_id),
+            config=config,
+        )
+        final_report = result.get("final_report") or "No report generated"
+        await complete_run_with_result(
+            run_id=leader_run_id,
+            thread_id=thread_id,
+            payload={"report": final_report, "query": query},
+            result_type="synthesis",
+            confidence="high",
+        )
+    except Exception as e:
+        print(f"[Leader] Research graph failed: {e}")
+        await fail_run(leader_run_id, FailureReason.UNKNOWN, error_message=str(e))
+
+
+@app.post("/research", response_model=ResearchSubmitResponse)
+async def run_research(request: ResearchRequest):
+    """
+    Submit a research query. Returns immediately with a run_id.
+    Poll GET /status/{run_id} for progress and the final report.
+    Only the active leader (lease holder) processes requests.
+    """
+    if not _is_active_leader:
+        raise HTTPException(status_code=503, detail="not the active leader")
+
+    leader_run_id = str(uuid.uuid4())
+    thread_id = str(uuid.uuid4())
+
+    await insert_run(
+        run_id=leader_run_id,
+        task_id=str(uuid.uuid4()),
+        thread_id=thread_id,
+        agent_role="leader",
+        task_description=request.query,
+    )
+
+    asyncio.create_task(_run_research_graph(leader_run_id, thread_id, request.query))
+
+    return ResearchSubmitResponse(
+        run_id=leader_run_id,
+        query=request.query,
+        message="Research started. Poll /status/{run_id} for progress and results.",
+    )
+
+
+@app.get("/status/{leader_run_id}")
+async def get_status(leader_run_id: str):
+    """
+    Get current status of a research run.
+    Returns final_report once synthesis is complete.
+    """
+    import json as _json
+    from shared.db import get_sub_agent_runs
+    pool = await get_pool()
+
+    leader_row = await pool.fetchrow(
+        "SELECT status FROM agent_runs WHERE run_id = $1",
+        leader_run_id,
+    )
+
+    runs = await get_sub_agent_runs(leader_run_id)
+    total = len(runs)
+    completed = sum(1 for r in runs if r["status"] == "completed")
+    failed = sum(1 for r in runs if r["status"] == "failed")
+    running = sum(1 for r in runs if r["status"] == "running")
+
+    # fetch final report if synthesis is done
+    final_report = None
+    synthesis = await pool.fetchrow(
+        "SELECT payload FROM agent_results WHERE run_id = $1 AND result_type = 'synthesis'",
+        leader_run_id,
+    )
+    if synthesis:
+        payload = _json.loads(synthesis["payload"])
+        final_report = payload.get("report")
+
+    return {
+        "leader_run_id": leader_run_id,
+        "status":        leader_row["status"] if leader_row else "unknown",
+        "total":         total,
+        "completed":     completed,
+        "failed":        failed,
+        "running":       running,
+        "final_report":  final_report,
+        "sub_agents": [
+            {
+                "run_id":         r["run_id"],
+                "task":           r["task_description"],
+                "status":         r["status"],
+                "failure_reason": r.get("failure_reason"),
+            }
+            for r in runs
+        ],
+    }
+
+
+# ── Leader election loop ───────────────────────────────────────────────────────
+
+async def run_leader_election():
+    """
+    Main leader election loop.
+    Runs in background — makes this pod active or standby.
+    """
+    global _is_active_leader
+
+    while True:
+        # wait until we acquire the lease
+        await watch_for_lease(POD_NAME)
+        _is_active_leader = True
+
+        try:
+            # renew lease in background while we're active
+            await renew_lease_loop(POD_NAME)
+        except RuntimeError as e:
+            # lost the lease — step down
+            print(f"[Leader] {e}")
+            _is_active_leader = False
+            # loop back to watch_for_lease
+
+
+async def run_server():
+    """Run FastAPI server."""
+    import uvicorn
+    config = uvicorn.Config(
+        app,
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", "8080")),
+        log_level="info",
+    )
+    server = uvicorn.Server(config)
+    await server.serve()
+
+
+async def main():
+    """Start both the FastAPI server and leader election concurrently."""
+    await asyncio.gather(
+        run_server(),
+        run_leader_election(),
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,280 @@
+"""
+DB connection pool and shared query helpers.
+Used by both leader and sub-agent.
+"""
+
+import os
+import asyncpg
+from typing import Optional
+from datetime import datetime, timezone
+
+
+_pool: Optional[asyncpg.Pool] = None
+
+
+async def get_pool() -> asyncpg.Pool:
+    global _pool
+    if _pool is None:
+        _pool = await asyncpg.create_pool(
+            dsn=os.environ["DB_URL"],
+            min_size=2,
+            max_size=10,
+        )
+    return _pool
+
+
+async def close_pool():
+    global _pool
+    if _pool:
+        await _pool.close()
+        _pool = None
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ── agent_runs ─────────────────────────────────────────────────────────────────
+
+async def insert_run(
+    run_id: str,
+    task_id: str,
+    thread_id: str,
+    agent_role: str,
+    task_description: str,
+    parent_run_id: Optional[str] = None,
+    timeout_at=None,
+) -> None:
+    pool = await get_pool()
+    await pool.execute(
+        """
+        INSERT INTO agent_runs
+            (run_id, task_id, thread_id, parent_run_id,
+             agent_role, task_description, timeout_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        """,
+        run_id, task_id, thread_id, parent_run_id,
+        agent_role, task_description, timeout_at,
+    )
+
+
+async def update_run_pod_name(run_id: str, pod_name: str) -> None:
+    pool = await get_pool()
+    await pool.execute(
+        "UPDATE agent_runs SET pod_name = $2 WHERE run_id = $1",
+        run_id, pod_name,
+    )
+
+
+async def complete_run(run_id: str) -> bool:
+    """
+    Atomically mark run as completed.
+    Returns True if update succeeded (was still 'running').
+    """
+    pool = await get_pool()
+    result = await pool.execute(
+        """
+        UPDATE agent_runs
+        SET status = 'completed', completed_at = now()
+        WHERE run_id = $1 AND status = 'running'
+        """,
+        run_id,
+    )
+    return result == "UPDATE 1"
+
+
+async def fail_run(
+    run_id: str,
+    failure_reason: str,
+    failed_at_step: Optional[str] = None,
+    error_message: Optional[str] = None,
+) -> bool:
+    """
+    Atomically mark run as failed.
+    Returns True if update succeeded (was still 'running').
+    """
+    pool = await get_pool()
+    result = await pool.execute(
+        """
+        UPDATE agent_runs
+        SET status         = 'failed',
+            failure_reason = $2,
+            failed_at_step = $3,
+            error_message  = $4,
+            completed_at   = now()
+        WHERE run_id = $1 AND status = 'running'
+        """,
+        run_id, failure_reason, failed_at_step, error_message,
+    )
+    return result == "UPDATE 1"
+
+
+async def get_sub_agent_runs(parent_run_id: str) -> list[dict]:
+    """Get current state of all sub-agents for a leader run."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT run_id, task_id, task_description, status,
+               failure_reason, failed_at_step, timeout_at,
+               started_at, completed_at, thread_id
+        FROM agent_runs
+        WHERE parent_run_id = $1
+        ORDER BY started_at
+        """,
+        parent_run_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def get_timed_out_runs(parent_run_id: str) -> list[dict]:
+    """Find sub-agents still 'running' past their deadline."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT run_id, task_id, task_description,
+               thread_id, timeout_at, started_at
+        FROM agent_runs
+        WHERE parent_run_id = $1
+          AND status        = 'running'
+          AND timeout_at    < now()
+        """,
+        parent_run_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def count_task_attempts(task_id: str, parent_run_id: str) -> int:
+    """Count how many times a task has been attempted (used instead of retry_count)."""
+    pool = await get_pool()
+    return await pool.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM agent_runs
+        WHERE task_id       = $1
+          AND parent_run_id = $2
+        """,
+        task_id, parent_run_id,
+    )
+
+
+async def count_recent_service_down(window_seconds: int = 60) -> int:
+    """Circuit breaker: count service_down failures in recent window."""
+    pool = await get_pool()
+    return await pool.fetchval(
+        """
+        SELECT COUNT(*)
+        FROM agent_runs
+        WHERE failure_reason = 'service_down'
+          AND completed_at   > now() - ($1 || ' seconds')::interval
+        """,
+        str(window_seconds),
+    )
+
+
+# ── agent_results ──────────────────────────────────────────────────────────────
+
+async def insert_result(
+    run_id: str,
+    thread_id: str,
+    payload: dict,
+    result_type: str = "research",
+    checkpoint_id: Optional[str] = None,
+    token_count: Optional[int] = None,
+    model_used: Optional[str] = None,
+    confidence: Optional[str] = None,
+) -> None:
+    import json
+    pool = await get_pool()
+    await pool.execute(
+        """
+        INSERT INTO agent_results
+            (run_id, thread_id, checkpoint_id, result_type,
+             payload, token_count, model_used, confidence)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        """,
+        run_id, thread_id, checkpoint_id, result_type,
+        json.dumps(payload), token_count, model_used, confidence,
+    )
+
+
+async def get_results_for_run_ids(run_ids: list[str]) -> list[dict]:
+    """Leader fetches all results for a set of run_ids."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT r.run_id, r.task_description, r.task_id,
+               res.payload, res.confidence, res.token_count,
+               res.checkpoint_id, res.thread_id
+        FROM agent_results res
+        JOIN agent_runs r ON r.run_id = res.run_id
+        WHERE res.run_id = ANY($1)
+        """,
+        run_ids,
+    )
+    return [dict(r) for r in rows]
+
+
+async def complete_run_with_result(
+    run_id: str,
+    thread_id: str,
+    payload: dict,
+    result_type: str = "research",
+    checkpoint_id: Optional[str] = None,
+    token_count: Optional[int] = None,
+    model_used: Optional[str] = None,
+    confidence: Optional[str] = None,
+) -> bool:
+    """
+    Atomically update agent_runs status to completed
+    AND insert into agent_results in one transaction.
+    Returns True if succeeded.
+    """
+    import json
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            result = await conn.execute(
+                """
+                UPDATE agent_runs
+                SET status = 'completed', completed_at = now()
+                WHERE run_id = $1 AND status = 'running'
+                """,
+                run_id,
+            )
+            if result != "UPDATE 1":
+                # already marked failed by leader — don't write result
+                return False
+
+            await conn.execute(
+                """
+                INSERT INTO agent_results
+                    (run_id, thread_id, checkpoint_id, result_type,
+                     payload, token_count, model_used, confidence)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """,
+                run_id, thread_id, checkpoint_id, result_type,
+                json.dumps(payload), token_count, model_used, confidence,
+            )
+    return True
+
+
+async def insert_runs_batch(runs: list[dict]) -> None:
+    """
+    Atomically insert multiple agent_runs rows.
+    Used by leader when decomposing a task — all or nothing.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            for run in runs:
+                await conn.execute(
+                    """
+                    INSERT INTO agent_runs
+                        (run_id, task_id, thread_id, parent_run_id,
+                         agent_role, task_description, timeout_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    """,
+                    run["run_id"], run["task_id"], run["thread_id"],
+                    run["parent_run_id"], "sub_agent",
+                    run["task_description"], run["timeout_at"],
+                )

@@ -1,0 +1,94 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sub-agent-REPLACE_RUN_ID       # leader sets run_id suffix
+  namespace: research
+  labels:
+    app: sub-agent
+    run-id: REPLACE_RUN_ID
+spec:
+  backoffLimit: 0                      # no K8s retry — leader handles retry logic
+  activeDeadlineSeconds: 300           # hard deadline — K8s kills after 5 min
+                                       # leader detects via timeout_at polling
+
+  template:
+    spec:
+      restartPolicy: Never             # never restart — leader spawns fresh instance
+
+      containers:
+      - name: sub-agent
+        image: us-central1-docker.pkg.dev/reinforce-labs-assessment/reinforce-labs-assessment-sub-agent/sub-agent:latest
+        command: ["python", "-m", "sub_agent.main"]
+
+        env:
+        # set by leader when spawning — unique per task
+        - name: RUN_ID
+          value: "REPLACE_RUN_ID"
+        - name: TASK_ID
+          value: "REPLACE_TASK_ID"
+        - name: THREAD_ID
+          value: "REPLACE_THREAD_ID"
+        - name: PARENT_RUN_ID
+          value: "REPLACE_PARENT_RUN_ID"
+        - name: TASK_DESCRIPTION
+          value: "REPLACE_TASK_DESCRIPTION"
+
+        # pod name injected by K8s — used for log correlation
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+
+        - name: DB_URL
+          valueFrom:
+            secretKeyRef:
+              name: research-secrets
+              key: db-url
+
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: research-secrets
+              key: anthropic-api-key
+
+        - name: ANTHROPIC_MODEL
+          value: "claude-sonnet-4-6"
+
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+
+        # no liveness probe — activeDeadlineSeconds handles stuck sub-agents
+        # leader detects timeout via result store, not K8s health checks
+
+      - name: cloud-sql-proxy
+        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2
+        args:
+          - "--structured-logs"
+          - "--port=5432"
+          - "reinforce-labs-assessment:us-west1:reinforce-labs-assessment"
+        env:
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: /secrets/service-account-key.json
+        volumeMounts:
+        - name: sa-key
+          mountPath: /secrets
+          readOnly: true
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "64Mi"
+          limits:
+            cpu: "100m"
+            memory: "128Mi"
+        securityContext:
+          runAsNonRoot: true
+
+      volumes:
+      - name: sa-key
+        secret:
+          secretName: cloud-sql-sa-key

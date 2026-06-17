@@ -1,0 +1,208 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: leader-agent
+  namespace: research
+spec:
+  replicas: 2                        # active + standby
+
+  selector:
+    matchLabels:
+      app: leader-agent
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0              # never kill old pod before new one ready
+      maxSurge: 1                    # allow one extra pod during rollout
+
+  template:
+    metadata:
+      labels:
+        app: leader-agent
+    spec:
+      # give leader time to finish current checkpoint before force-kill
+      terminationGracePeriodSeconds: 120
+
+      serviceAccountName: leader-service-account
+
+      # force the two replicas onto different nodes
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: leader-agent
+            topologyKey: kubernetes.io/hostname
+
+      # spread across zones
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app: leader-agent
+
+      containers:
+      - name: leader
+        image: us-central1-docker.pkg.dev/reinforce-labs-assessment/reinforce-labs-assessment-leader/leader:latest
+        ports:
+        - containerPort: 8080
+
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+
+        - name: DB_URL
+          valueFrom:
+            secretKeyRef:
+              name: research-secrets
+              key: db-url
+
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: research-secrets
+              key: anthropic-api-key
+
+        - name: USE_K8S
+          value: "true"
+
+        - name: K8S_NAMESPACE
+          value: "research"
+
+        - name: SUB_AGENT_IMAGE
+          value: "us-central1-docker.pkg.dev/reinforce-labs-assessment/reinforce-labs-assessment-sub-agent/sub-agent:latest"
+
+        envFrom:
+        - configMapRef:
+            name: leader-config
+
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "512Mi"
+          limits:
+            cpu: "1000m"
+            memory: "1Gi"
+
+        # liveness probe — detects stuck leader (not just crashed)
+        # K8s restarts pod after 3 failures × 15s = 45s detection window
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30    # wait for LangGraph init
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+
+        # readiness probe — only route traffic when DB is connected
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 2
+
+      - name: cloud-sql-proxy
+        image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2
+        args:
+          - "--structured-logs"
+          - "--port=5432"
+          - "reinforce-labs-assessment:us-west1:reinforce-labs-assessment"
+        env:
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: /secrets/service-account-key.json
+        volumeMounts:
+        - name: sa-key
+          mountPath: /secrets
+          readOnly: true
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "64Mi"
+          limits:
+            cpu: "100m"
+            memory: "128Mi"
+        securityContext:
+          runAsNonRoot: true
+
+      volumes:
+      - name: sa-key
+        secret:
+          secretName: cloud-sql-sa-key
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: leader-config
+  namespace: research
+data:
+  MAX_PARALLEL_SUB_AGENTS:        "10"
+  SUB_AGENT_TIMEOUT_SECONDS:      "300"
+  MAX_RETRIES:                    "2"
+  POLL_INTERVAL_SECONDS:          "5"
+  ANTHROPIC_MODEL:                "claude-sonnet-4-6"
+  CIRCUIT_BREAKER_WINDOW_SECONDS: "60"
+  CIRCUIT_BREAKER_THRESHOLD:      "3"
+  CIRCUIT_BREAKER_COOLDOWN_SECONDS: "120"
+  LEASE_DURATION_SECONDS:         "30"
+  RENEW_INTERVAL_SECONDS:         "10"
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: leader-service-account
+  namespace: research
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: leader-election-role
+  namespace: research
+rules:
+# lease management for leader election
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "create", "update"]
+# job creation for sub-agents
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["create", "get", "list", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: leader-election-binding
+  namespace: research
+subjects:
+- kind: ServiceAccount
+  name: leader-service-account
+roleRef:
+  kind: Role
+  name: leader-election-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: leader-service
+  namespace: research
+spec:
+  type: LoadBalancer
+  selector:
+    app: leader-agent
+  ports:
+  - port: 8080
+    targetPort: 8080

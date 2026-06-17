@@ -1,0 +1,131 @@
+"""
+Leader spawning logic.
+Handles inserting agent_runs records and creating K8s Jobs (or local tasks).
+"""
+
+import os
+import uuid
+from datetime import timedelta
+
+from shared.db import insert_run, now
+from shared.models import SUB_AGENT_TIMEOUT_SECONDS
+
+
+async def spawn_sub_agent(
+    run_id: str,
+    task_id: str,
+    thread_id: str,
+    parent_run_id: str,
+    task_description: str,
+) -> None:
+    """
+    Insert agent_runs record then create K8s Job.
+    DB first — if K8s fails, orphan record is cleaned up by timeout polling.
+    If DB fails — no K8s Job created, clean state.
+    """
+    timeout_at = now() + timedelta(seconds=SUB_AGENT_TIMEOUT_SECONDS)
+
+    # write DB record first
+    await insert_run(
+        run_id=run_id,
+        task_id=task_id,
+        thread_id=thread_id,
+        agent_role="sub_agent",
+        task_description=task_description,
+        parent_run_id=parent_run_id,
+        timeout_at=timeout_at,
+    )
+
+    # then spawn compute
+    await spawn_k8s_job(run_id, task_description, thread_id, parent_run_id)
+
+
+async def spawn_k8s_job(run_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
+    """Spawn a K8s Job for the sub-agent."""
+    await _spawn_k8s_job(run_id, task_description, thread_id, parent_run_id)
+
+
+async def _spawn_k8s_job(run_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
+    """Create a K8s Job that runs the sub-agent container."""
+    from kubernetes import client as k8s_client, config as k8s_config
+    import asyncio
+
+    try:
+        k8s_config.load_incluster_config()
+    except Exception:
+        k8s_config.load_kube_config()
+
+    batch_v1 = k8s_client.BatchV1Api()
+
+    job_name = f"sub-agent-{run_id[:8]}"
+    namespace = os.environ.get("K8S_NAMESPACE", "research")
+    image = os.environ.get("SUB_AGENT_IMAGE", "sub-agent:latest")
+    task_id = run_id  # passed through env
+
+    job = k8s_client.V1Job(
+        metadata=k8s_client.V1ObjectMeta(
+            name=job_name,
+            namespace=namespace,
+            labels={"app": "sub-agent", "run-id": run_id[:8]},
+        ),
+        spec=k8s_client.V1JobSpec(
+            backoff_limit=0,                          # no K8s retry — leader handles retry
+            active_deadline_seconds=int(os.environ.get("SUB_AGENT_TIMEOUT_SECONDS", "300")),
+            template=k8s_client.V1PodTemplateSpec(
+                spec=k8s_client.V1PodSpec(
+                    restart_policy="Never",
+                    containers=[
+                        k8s_client.V1Container(
+                            name="sub-agent",
+                            image=image,
+                            command=["python", "-m", "sub_agent.main"],
+                            env=[
+                                k8s_client.V1EnvVar(name="RUN_ID",           value=run_id),
+                                k8s_client.V1EnvVar(name="TASK_ID",          value=task_id),
+                                k8s_client.V1EnvVar(name="THREAD_ID",        value=thread_id),
+                                k8s_client.V1EnvVar(name="PARENT_RUN_ID",    value=parent_run_id),
+                                k8s_client.V1EnvVar(name="TASK_DESCRIPTION", value=task_description),
+                                k8s_client.V1EnvVar(
+                                    name="POD_NAME",
+                                    value_from=k8s_client.V1EnvVarSource(
+                                        field_ref=k8s_client.V1ObjectFieldSelector(
+                                            field_path="metadata.name"
+                                        )
+                                    ),
+                                ),
+                                k8s_client.V1EnvVar(
+                                    name="DB_URL",
+                                    value_from=k8s_client.V1EnvVarSource(
+                                        secret_key_ref=k8s_client.V1SecretKeySelector(
+                                            name="research-secrets", key="db-url"
+                                        )
+                                    ),
+                                ),
+                                k8s_client.V1EnvVar(
+                                    name="ANTHROPIC_API_KEY",
+                                    value_from=k8s_client.V1EnvVarSource(
+                                        secret_key_ref=k8s_client.V1SecretKeySelector(
+                                            name="research-secrets", key="anthropic-api-key"
+                                        )
+                                    ),
+                                ),
+                            ],
+                            resources=k8s_client.V1ResourceRequirements(
+                                requests={"cpu": "250m", "memory": "256Mi"},
+                                limits={"cpu": "500m",  "memory": "512Mi"},
+                            ),
+                        )
+                    ],
+                )
+            ),
+        ),
+    )
+
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(
+        None,
+        lambda: batch_v1.create_namespaced_job(namespace=namespace, body=job),
+    )
+    print(f"[Leader] Created K8s Job {job_name} for run_id={run_id}")
+
+
