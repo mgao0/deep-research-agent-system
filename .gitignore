@@ -5,3 +5,4 @@ __pycache__/
 *.pyo
 .env
 cloud-sql-sa-key.json
+k8s/secrets.yaml
