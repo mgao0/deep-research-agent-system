@@ -372,7 +372,13 @@ async def synthesize_node(state: LeaderState) -> dict:
     results = state["completed_results"]
 
     if not results:
-        return {"final_report": "No results were collected — all sub-agents failed."}
+        from shared.db import fail_run
+        await fail_run(
+            run_id=state["leader_run_id"],
+            failure_reason=FailureReason.UNKNOWN,
+            error_message="All sub-agents failed with no successful results.",
+        )
+        return {"final_report": None}
 
     # format results for synthesis
     findings_text = ""
