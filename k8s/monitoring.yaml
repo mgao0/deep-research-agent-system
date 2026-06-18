@@ -1,0 +1,36 @@
+# Google Managed Prometheus scrape config for the leader pods.
+#
+# Apply after enabling GMP on the cluster:
+#   gcloud container clusters update <cluster> --enable-managed-prometheus --zone <zone>
+#
+# Apply:
+#   kubectl apply -f k8s/monitoring.yaml
+#
+# Verify scrape targets are registered:
+#   kubectl get podmonitoring -n research
+#
+# View metrics in Cloud Monitoring:
+#   Metrics Explorer → search "prometheus.googleapis.com/research_"
+#
+# Metric names after ingestion (GMP prepends the prometheus namespace):
+#   prometheus.googleapis.com/research_leader_runs/gauge
+#   prometheus.googleapis.com/research_sub_agents/gauge
+#   prometheus.googleapis.com/research_circuit_breaker_open/gauge
+#   prometheus.googleapis.com/research_service_down_recent/gauge
+#   prometheus.googleapis.com/research_tokens_consumed_total/counter
+#   prometheus.googleapis.com/research_sub_agent_retries_total/counter
+
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: leader-metrics
+  namespace: research
+spec:
+  # scrape ALL leader pods (both active and standby) — GMP adds pod/instance labels
+  selector:
+    matchLabels:
+      app: leader-agent
+  endpoints:
+  - port: http          # matches containerPort name in leader-deployment.yaml
+    path: /metrics
+    interval: 30s

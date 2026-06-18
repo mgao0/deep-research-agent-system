@@ -48,7 +48,8 @@ spec:
       - name: leader
         image: us-central1-docker.pkg.dev/reinforce-labs-assessment/reinforce-labs-assessment-leader/leader:latest
         ports:
-        - containerPort: 8080
+        - name: http
+          containerPort: 8080
 
         env:
         - name: POD_NAME
