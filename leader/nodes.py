@@ -14,10 +14,11 @@ from typing import TypedDict, List, Optional, Any
 
 from shared.llm import get_llm
 from shared.models import (
-    FailureReason,
+    FailureReason, Confidence, RunStatus, ResultType, AgentRole,
     MAX_PARALLEL_SUB_AGENTS, MAX_RETRIES,
     POLL_INTERVAL_SECONDS, SUB_AGENT_TIMEOUT_SECONDS,
     CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS,
+    MAX_TOKENS_DECOMPOSE, MAX_TOKENS_DECOMPOSE_TASK, MAX_TOKENS_SYNTHESIZE,
 )
 from shared.db import (
     get_sub_agent_runs, fail_run,
@@ -108,7 +109,7 @@ async def decompose_query_node(state: LeaderState) -> dict:
                 "Return ONLY valid JSON: {\"sub_topics\": [\"...\", \"...\"]}"
             )
         }],
-        max_tokens=1000,
+        max_tokens=MAX_TOKENS_DECOMPOSE,
     )
 
     raw = response.text.strip()
@@ -368,7 +369,7 @@ async def decompose_task(task_description: str) -> list[str]:
                 "Return ONLY valid JSON: {\"sub_tasks\": [\"...\", \"...\"]}"
             )
         }],
-        max_tokens=500,
+        max_tokens=MAX_TOKENS_DECOMPOSE_TASK,
     )
     raw = response.text.strip().replace("```json", "").replace("```", "").strip()
     return json.loads(raw)["sub_tasks"]
@@ -404,14 +405,14 @@ async def synthesize_node(state: LeaderState) -> dict:
 
         task = r.get("task_description", payload.get("task", "unknown"))
         summary = payload.get("summary", "")
-        confidence = payload.get("confidence", "medium")
+        confidence = payload.get("confidence", Confidence.MEDIUM)
         caveat = payload.get("caveat")
 
         findings_text += f"\n\n## {task}\n{summary}\n[Confidence: {confidence}]"
 
         if caveat:
             caveats.append(f"- {task}: {caveat}")
-        if confidence == "low":
+        if confidence == Confidence.LOW:
             low_confidence_topics.append(task)
 
     caveat_section = ""
@@ -440,7 +441,7 @@ async def synthesize_node(state: LeaderState) -> dict:
                 "5. If any sub-topics had web search limitations, note this in conclusions"
             )
         }],
-        max_tokens=3000,
+        max_tokens=MAX_TOKENS_SYNTHESIZE,
     )
 
     final_report = response.text

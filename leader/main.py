@@ -22,6 +22,7 @@ from shared.db import (
     get_pool, close_pool, insert_run, now,
     get_admin_runs, get_run_timeline_data, get_prometheus_metrics,
 )
+from shared.models import AgentRole, Confidence, ResultType, RunStatus
 from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
@@ -116,8 +117,8 @@ async def _run_research_graph(leader_run_id: str, thread_id: str, query: str) ->
             run_id=leader_run_id,
             thread_id=thread_id,
             payload={"report": final_report, "query": query},
-            result_type="synthesis",
-            confidence="high",
+            result_type=ResultType.SYNTHESIS,
+            confidence=Confidence.HIGH,
         )
     except Exception as e:
         print(f"[Leader] Research graph failed: {e}")
@@ -141,7 +142,7 @@ async def run_research(request: ResearchRequest):
         run_id=leader_run_id,
         task_id=str(uuid.uuid4()),
         thread_id=thread_id,
-        agent_role="leader",
+        agent_role=AgentRole.LEADER,
         task_description=request.query,
     )
 
@@ -171,9 +172,9 @@ async def get_status(leader_run_id: str):
 
     runs = await get_sub_agent_runs(leader_run_id)
     total = len(runs)
-    completed = sum(1 for r in runs if r["status"] == "completed")
-    failed = sum(1 for r in runs if r["status"] == "failed")
-    running = sum(1 for r in runs if r["status"] == "running")
+    completed = sum(1 for r in runs if r["status"] == RunStatus.COMPLETED)
+    failed = sum(1 for r in runs if r["status"] == RunStatus.FAILED)
+    running = sum(1 for r in runs if r["status"] == RunStatus.RUNNING)
 
     # fetch final report if synthesis is done
     final_report = None

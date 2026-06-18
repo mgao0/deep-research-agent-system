@@ -54,6 +54,18 @@ class FailedTask:
     attempt_count: int
 
 
+# ── LLM constants ──────────────────────────────────────────────────────────────
+
+DEFAULT_LLM_MODEL = "claude-sonnet-4-6"
+
+MAX_TOKENS_DECOMPOSE      = 1000
+MAX_TOKENS_DECOMPOSE_TASK = 500
+MAX_TOKENS_SYNTHESIZE     = 3000
+MAX_TOKENS_REASONING      = 2000
+MAX_TOKENS_SUMMARIZE      = 1000
+MAX_TOKENS_SEARCH         = 2000
+
+
 # ── Failure reason constants ───────────────────────────────────────────────────
 
 class FailureReason:
@@ -69,3 +81,25 @@ class Step:
     LLM_REASONING = "llm_reasoning"
     SUMMARIZE     = "summarize"
     WRITE_RESULT  = "write_result"
+
+
+class Confidence:
+    HIGH   = "high"
+    MEDIUM = "medium"
+    LOW    = "low"
+
+
+class RunStatus:
+    RUNNING   = "running"
+    COMPLETED = "completed"
+    FAILED    = "failed"
+
+
+class ResultType:
+    RESEARCH  = "research"
+    SYNTHESIS = "synthesis"
+
+
+class AgentRole:
+    LEADER    = "leader"
+    SUB_AGENT = "sub_agent"

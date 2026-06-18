@@ -9,6 +9,8 @@ import os
 from dataclasses import dataclass
 from typing import List, Dict, Optional
 
+from shared.models import DEFAULT_LLM_MODEL
+
 
 # ── Normalized exceptions ──────────────────────────────────────────────────────
 
@@ -45,7 +47,7 @@ class LLMBackend:
 class AnthropicBackend(LLMBackend):
     def __init__(self):
         import anthropic
-        self.model_name = os.environ.get("LLM_MODEL", "claude-sonnet-4-6")
+        self.model_name = os.environ.get("LLM_MODEL", DEFAULT_LLM_MODEL)
         self._client = anthropic.AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
     async def complete(self, messages: List[Dict], max_tokens: int, system: Optional[str] = None) -> LLMResponse:
