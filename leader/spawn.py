@@ -112,7 +112,7 @@ async def _spawn_k8s_job(run_id: str, task_id: str, task_description: str, threa
         ),
         spec=k8s_client.V1JobSpec(
             backoff_limit=0,                          # no K8s retry — leader handles retry
-            active_deadline_seconds=int(os.environ.get("SUB_AGENT_TIMEOUT_SECONDS", "300")),
+            active_deadline_seconds=SUB_AGENT_TIMEOUT_SECONDS,
             template=k8s_client.V1PodTemplateSpec(
                 metadata=k8s_client.V1ObjectMeta(
                     labels={"app": "sub-agent", "run-id": run_id[:8]},

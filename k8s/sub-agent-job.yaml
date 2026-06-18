@@ -8,8 +8,8 @@ metadata:
     run-id: REPLACE_RUN_ID
 spec:
   backoffLimit: 0                      # no K8s retry — leader handles retry logic
-  activeDeadlineSeconds: 300           # hard deadline — K8s kills after 5 min
-                                       # leader detects via timeout_at polling
+  activeDeadlineSeconds: 300           # reference only — leader sets this from
+                                       # SUB_AGENT_TIMEOUT_SECONDS at spawn time
 
   template:
     metadata:
