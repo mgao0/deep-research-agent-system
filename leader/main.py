@@ -14,7 +14,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from shared.db import get_pool, close_pool, insert_run, now, get_admin_runs, get_run_timeline_data
+from prometheus_client import CollectorRegistry, generate_latest, CONTENT_TYPE_LATEST
+from prometheus_client.core import GaugeMetricFamily, CounterMetricFamily
+from fastapi.responses import Response
+
+from shared.db import (
+    get_pool, close_pool, insert_run, now,
+    get_admin_runs, get_run_timeline_data, get_prometheus_metrics,
+)
 from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
@@ -325,6 +332,84 @@ async def get_timeline(leader_run_id: str):
             "max_duration_seconds": max(completed_durations) if completed_durations else None,
         },
     }
+
+
+# ── Prometheus metrics ────────────────────────────────────────────────────────
+
+class _ResearchCollector:
+    """Prometheus custom collector: queries DB on every scrape."""
+
+    def __init__(self, data: dict, circuit_threshold: int, circuit_window: int):
+        self._d  = data
+        self._threshold = circuit_threshold
+        self._window    = circuit_window
+
+    def collect(self):
+        d = self._d
+
+        # ── Leader runs ─────────────────────────────────────────────────────────
+        g = GaugeMetricFamily(
+            "research_leader_runs",
+            "Leader runs by status (running / completed / failed)",
+            labels=["status"],
+        )
+        for status in ("running", "completed", "failed"):
+            g.add_metric([status], d["runs_by_status"].get(status, 0))
+        yield g
+
+        # ── Sub-agent runs ──────────────────────────────────────────────────────
+        g = GaugeMetricFamily(
+            "research_sub_agents",
+            "Sub-agent runs by status (running / completed / failed)",
+            labels=["status"],
+        )
+        for status in ("running", "completed", "failed"):
+            g.add_metric([status], d["sub_agents_by_status"].get(status, 0))
+        yield g
+
+        # ── Circuit breaker ─────────────────────────────────────────────────────
+        g = GaugeMetricFamily(
+            "research_circuit_breaker_open",
+            "1 if circuit breaker is open (service systemically down), 0 if closed",
+        )
+        g.add_metric([], 1.0 if d["service_down_recent"] >= self._threshold else 0.0)
+        yield g
+
+        g = GaugeMetricFamily(
+            "research_service_down_recent",
+            f"service_down failures in the last {self._window}s (circuit breaker window)",
+        )
+        g.add_metric([], d["service_down_recent"])
+        yield g
+
+        # ── Tokens ─────────────────────────────────────────────────────────────
+        c = CounterMetricFamily(
+            "research_tokens_consumed",
+            "Total LLM tokens consumed by sub-agents (all time)",
+        )
+        c.add_metric([], d["total_tokens"])
+        yield c
+
+        # ── Retries ────────────────────────────────────────────────────────────
+        c = CounterMetricFamily(
+            "research_sub_agent_retries",
+            "Total sub-agent retry attempts beyond the first (all time)",
+        )
+        c.add_metric([], d["total_retries"])
+        yield c
+
+
+@app.get("/metrics")
+async def metrics():
+    """
+    Prometheus metrics endpoint.
+    Scrape with: prometheus.yml scrape_config target pointing at this pod/service.
+    """
+    from shared.models import CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS
+    data = await get_prometheus_metrics(CIRCUIT_BREAKER_WINDOW_SECONDS)
+    registry = CollectorRegistry()
+    registry.register(_ResearchCollector(data, CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS))
+    return Response(content=generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 
 # ── Leader election loop ───────────────────────────────────────────────────────

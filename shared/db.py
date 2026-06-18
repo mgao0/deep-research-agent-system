@@ -259,6 +259,50 @@ async def count_recent_service_down(window_seconds: int = 60) -> int:
     )
 
 
+async def get_prometheus_metrics(circuit_window_seconds: int = 60) -> dict:
+    """Gather all data needed for the /metrics Prometheus endpoint."""
+    pool = await get_pool()
+
+    leader_rows = await pool.fetch(
+        "SELECT status, COUNT(*) AS n FROM agent_runs WHERE agent_role = 'leader' GROUP BY status"
+    )
+    runs_by_status = {r["status"]: int(r["n"]) for r in leader_rows}
+
+    sa_rows = await pool.fetch(
+        "SELECT status, COUNT(*) AS n FROM agent_runs WHERE agent_role = 'sub_agent' GROUP BY status"
+    )
+    sub_agents_by_status = {r["status"]: int(r["n"]) for r in sa_rows}
+
+    service_down_recent = int(await pool.fetchval(
+        """
+        SELECT COUNT(*) FROM agent_runs
+        WHERE failure_reason = 'service_down'
+          AND completed_at   > now() - ($1 || ' seconds')::interval
+        """,
+        str(circuit_window_seconds),
+    ) or 0)
+
+    total_tokens = int(await pool.fetchval(
+        "SELECT COALESCE(SUM(token_count), 0) FROM agent_results"
+    ) or 0)
+
+    retry_row = await pool.fetchrow(
+        """
+        SELECT COUNT(*) AS total, COUNT(DISTINCT task_id) AS unique_tasks
+        FROM agent_runs WHERE agent_role = 'sub_agent'
+        """
+    )
+    total_retries = max(0, int(retry_row["total"]) - int(retry_row["unique_tasks"]))
+
+    return {
+        "runs_by_status":       runs_by_status,
+        "sub_agents_by_status": sub_agents_by_status,
+        "service_down_recent":  service_down_recent,
+        "total_tokens":         total_tokens,
+        "total_retries":        total_retries,
+    }
+
+
 # ── agent_results ──────────────────────────────────────────────────────────────
 
 async def insert_result(
