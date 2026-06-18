@@ -20,7 +20,7 @@ from shared.models import (
     CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS,
 )
 from shared.db import (
-    get_sub_agent_runs, get_timed_out_runs, fail_run,
+    get_sub_agent_runs, fail_run,
     count_task_attempts, count_recent_service_down,
     get_results_for_run_ids, insert_runs_batch, now,
 )
@@ -163,6 +163,73 @@ async def spawn_sub_agents_node(state: LeaderState) -> dict:
     }
 
 
+async def _handle_failure(
+    run_id: str,
+    failure_reason: str,
+    error_message: str,
+    run_to_task: dict,
+    task_to_thread: dict,
+    task_to_desc: dict,
+    leader_run_id: str,
+    spawned_run_ids: list,
+) -> None:
+    """Mark a sub-agent run failed then retry or decompose the task."""
+    from leader.spawn import spawn_sub_agent, spawn_k8s_job
+
+    task_id = run_to_task.get(run_id)
+    if not task_id:
+        return
+
+    attempt_count = await count_task_attempts(task_id, leader_run_id)
+    await fail_run(run_id=run_id, failure_reason=failure_reason, error_message=error_message)
+    print(f"[Leader] Sub-agent {run_id} failed: {failure_reason} (attempt {attempt_count})")
+
+    # circuit breaker: skip retry if service is systemically down
+    if await circuit_is_open():
+        print("[Leader] Circuit open — not retrying")
+        return
+
+    if attempt_count <= MAX_RETRIES:
+        new_run_id = str(uuid.uuid4())
+        await spawn_sub_agent(
+            run_id=new_run_id,
+            task_id=task_id,
+            thread_id=task_to_thread[task_id],
+            parent_run_id=leader_run_id,
+            task_description=task_to_desc[task_id],
+        )
+        spawned_run_ids.append(new_run_id)
+        run_to_task[new_run_id] = task_id
+        print(f"[Leader] Retrying task {task_id} as run {new_run_id} (attempt {attempt_count + 1})")
+
+    else:
+        print(f"[Leader] Task {task_id} exceeded max retries — decomposing")
+        new_topics = await decompose_task(task_to_desc[task_id])
+
+        new_runs = []
+        for topic in new_topics:
+            new_task_id = str(uuid.uuid4())
+            new_thread_id = str(uuid.uuid4())
+            new_run_id = str(uuid.uuid4())
+            new_runs.append({
+                "run_id":           new_run_id,
+                "task_id":          new_task_id,
+                "thread_id":        new_thread_id,
+                "parent_run_id":    leader_run_id,
+                "task_description": topic,
+                "timeout_at":       now() + timedelta(seconds=SUB_AGENT_TIMEOUT_SECONDS),
+            })
+
+        await insert_runs_batch(new_runs)
+
+        for r in new_runs:
+            await spawn_k8s_job(r["run_id"], r["task_id"], r["task_description"], r["thread_id"], leader_run_id)
+            spawned_run_ids.append(r["run_id"])
+            run_to_task[r["run_id"]] = r["task_id"]
+            task_to_thread[r["task_id"]] = r["thread_id"]
+            task_to_desc[r["task_id"]] = r["task_description"]
+
+
 async def wait_for_results_node(state: LeaderState) -> dict:
     """
     Poll result store until all sub-agents complete or fail.
@@ -178,8 +245,6 @@ async def wait_for_results_node(state: LeaderState) -> dict:
     task_to_thread = dict(state["task_to_thread"])
     task_to_desc = dict(state["task_to_desc"])
     completed_results = list(state["completed_results"])
-
-    # track which run_ids we've already collected results for
     collected_run_ids = {r["run_id"] for r in completed_results}
     leader_run_id = state["leader_run_id"]
 
@@ -188,100 +253,60 @@ async def wait_for_results_node(state: LeaderState) -> dict:
     while True:
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
-        # ── 1. detect and handle timed-out sub-agents ──────────────────────────
-        timed_out = await get_timed_out_runs(leader_run_id)
-        for run in timed_out:
-            run_id = run["run_id"]
-            task_id = run_to_task.get(run_id)
-            if not task_id:
-                continue
+        all_runs = await get_sub_agent_runs(leader_run_id)
+        spawned_set = set(spawned_run_ids)
 
-            attempt_count = await count_task_attempts(task_id, leader_run_id)
+        running_run_ids = [
+            r["run_id"] for r in all_runs
+            if r["status"] == "running" and r["run_id"] in spawned_set
+        ]
 
-            # mark as failed with leader_timeout reason
-            await fail_run(
-                run_id=run_id,
-                failure_reason=FailureReason.SUB_AGENT_TIMEOUT,
-                error_message="Exceeded timeout_at deadline",
+        # ── 1. fast-fail: detect K8s pods that have already exited ────────────
+        from leader.spawn import get_failed_job_run_ids
+        k8s_failed = set(await get_failed_job_run_ids(running_run_ids))
+        for run_id in k8s_failed:
+            await _handle_failure(
+                run_id, FailureReason.UNKNOWN, "K8s Job pod failed",
+                run_to_task, task_to_thread, task_to_desc,
+                leader_run_id, spawned_run_ids,
             )
 
-            print(f"[Leader] Sub-agent {run_id} timed out (attempt {attempt_count})")
-
-            # circuit breaker: sub-agents write service_down to agent_runs;
-            # leader counts recent failures here and skips retrying while open.
-            # the circuit self-heals once failures age out of CIRCUIT_BREAKER_WINDOW_SECONDS.
-            if await circuit_is_open():
-                print("[Leader] Circuit open — not retrying timed out sub-agent")
-                continue
-
-            if attempt_count <= MAX_RETRIES:
-                # retry — reuse same thread_id so sub-agent resumes from checkpoint
-                new_run_id = str(uuid.uuid4())
-                await spawn_sub_agent(
-                    run_id=new_run_id,
-                    task_id=task_id,
-                    thread_id=task_to_thread[task_id],  # same thread_id
-                    parent_run_id=leader_run_id,
-                    task_description=task_to_desc[task_id],
+        # ── 2. timeout: catch pods still running past their deadline ──────────
+        current_time = now()
+        for r in all_runs:
+            run_id = r["run_id"]
+            if (
+                r["status"] == "running"
+                and run_id in spawned_set
+                and run_id not in k8s_failed      # already handled above
+                and r.get("timeout_at")
+                and r["timeout_at"] < current_time
+            ):
+                await _handle_failure(
+                    run_id, FailureReason.SUB_AGENT_TIMEOUT, "Exceeded timeout_at deadline",
+                    run_to_task, task_to_thread, task_to_desc,
+                    leader_run_id, spawned_run_ids,
                 )
-                spawned_run_ids.append(new_run_id)
-                run_to_task[new_run_id] = task_id
-                print(f"[Leader] Retrying task {task_id} as run {new_run_id} (attempt {attempt_count + 1})")
 
-            else:
-                # max retries exceeded — decompose task
-                print(f"[Leader] Task {task_id} exceeded max retries — decomposing")
-                new_topics = await decompose_task(task_to_desc[task_id])
-
-                new_runs = []
-                for topic in new_topics:
-                    new_task_id = str(uuid.uuid4())
-                    new_thread_id = str(uuid.uuid4())
-                    new_run_id = str(uuid.uuid4())
-                    new_runs.append({
-                        "run_id":          new_run_id,
-                        "task_id":         new_task_id,
-                        "thread_id":       new_thread_id,
-                        "parent_run_id":   leader_run_id,
-                        "task_description": topic,
-                        "timeout_at":      now() + timedelta(seconds=SUB_AGENT_TIMEOUT_SECONDS),
-                    })
-
-                # atomic insert of all decomposed runs
-                await insert_runs_batch(new_runs)
-
-                for r in new_runs:
-                    from leader.spawn import spawn_k8s_job
-                    await spawn_k8s_job(r["run_id"], r["task_description"], r["thread_id"], leader_run_id)
-                    spawned_run_ids.append(r["run_id"])
-                    run_to_task[r["run_id"]] = r["task_id"]
-                    task_to_thread[r["task_id"]] = r["thread_id"]
-                    task_to_desc[r["task_id"]] = r["task_description"]
-
-        # ── 2. collect newly completed results ─────────────────────────────────
-        all_runs = await get_sub_agent_runs(leader_run_id)
-
+        # ── 3. collect newly completed results ─────────────────────────────────
         newly_completed_ids = [
             r["run_id"] for r in all_runs
             if r["status"] == "completed"
             and r["run_id"] not in collected_run_ids
-            and r["run_id"] in spawned_run_ids
+            and r["run_id"] in spawned_set
         ]
-
         if newly_completed_ids:
             new_results = await get_results_for_run_ids(newly_completed_ids)
             completed_results.extend(new_results)
             collected_run_ids.update(newly_completed_ids)
             print(f"[Leader] Collected {len(new_results)} new results, total={len(completed_results)}")
 
-        # ── 3. check if all done ───────────────────────────────────────────────
+        # ── 4. check if all done ──────────────────────────────────────────────
         terminal_run_ids = {
             r["run_id"] for r in all_runs
-            if r["status"] in ("completed", "failed")
-            and r["run_id"] in set(spawned_run_ids)
+            if r["status"] in ("completed", "failed") and r["run_id"] in spawned_set
         }
-
-        if terminal_run_ids >= set(spawned_run_ids):
+        if terminal_run_ids >= spawned_set:
             print(f"[Leader] All sub-agents terminal. Completed={len(completed_results)}")
             break
 

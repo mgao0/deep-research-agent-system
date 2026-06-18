@@ -37,15 +37,56 @@ async def spawn_sub_agent(
     )
 
     # then spawn compute
-    await spawn_k8s_job(run_id, task_description, thread_id, parent_run_id)
+    await spawn_k8s_job(run_id, task_id, task_description, thread_id, parent_run_id)
 
 
-async def spawn_k8s_job(run_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
+async def get_failed_job_run_ids(run_ids: list[str]) -> list[str]:
+    """
+    Check K8s Job status for the given run_ids and return those whose pod
+    has already failed. One API call (list by label) instead of N reads.
+    """
+    if not run_ids:
+        return []
+
+    from kubernetes import client as k8s_client, config as k8s_config
+    import asyncio
+
+    try:
+        k8s_config.load_incluster_config()
+    except Exception:
+        k8s_config.load_kube_config()
+
+    batch_v1 = k8s_client.BatchV1Api()
+    namespace = os.environ.get("K8S_NAMESPACE", "research")
+    loop = asyncio.get_event_loop()
+
+    try:
+        jobs = await loop.run_in_executor(
+            None,
+            lambda: batch_v1.list_namespaced_job(namespace, label_selector="app=sub-agent"),
+        )
+    except Exception as e:
+        print(f"[Leader] K8s Job list failed — skipping fast-fail check: {e}")
+        return []
+
+    failed_job_names = {
+        job.metadata.name
+        for job in jobs.items
+        if job.status.failed and job.status.failed > 0
+    }
+
+    return [
+        run_id for run_id in run_ids
+        if f"sub-agent-{run_id[:8]}" in failed_job_names
+    ]
+
+
+async def spawn_k8s_job(run_id: str, task_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
     """Spawn a K8s Job for the sub-agent."""
-    await _spawn_k8s_job(run_id, task_description, thread_id, parent_run_id)
+    await _spawn_k8s_job(run_id, task_id, task_description, thread_id, parent_run_id)
 
 
-async def _spawn_k8s_job(run_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
+async def _spawn_k8s_job(run_id: str, task_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
     """Create a K8s Job that runs the sub-agent container."""
     from kubernetes import client as k8s_client, config as k8s_config
     import asyncio
@@ -62,7 +103,6 @@ async def _spawn_k8s_job(run_id: str, task_description: str, thread_id: str, par
     image = os.environ.get("SUB_AGENT_IMAGE", "sub-agent:latest")
     cloud_sql_proxy_image = os.environ.get("CLOUD_SQL_PROXY_IMAGE", "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2")
     cloud_sql_instance = os.environ["CLOUD_SQL_INSTANCE"]
-    task_id = run_id  # passed through env
 
     job = k8s_client.V1Job(
         metadata=k8s_client.V1ObjectMeta(
