@@ -2,6 +2,8 @@
 
 A multi-agent deep research system using LangGraph, Postgres, and GKE.
 
+> **Scope** — This project is deliberately focused on the **infrastructure and DevOps layer**: high availability, failure detection, leader election, K8s orchestration, observability, and operational correctness. The agent intelligence (prompt quality, research depth, result accuracy) is intentionally kept minimal — the goal is to demonstrate how a production-grade agentic system is *operated*, not how it *reasons*.
+
 ## Architecture
 
 ```
