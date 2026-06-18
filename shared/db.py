@@ -210,6 +210,41 @@ async def get_admin_runs(limit: int = 20) -> list[dict]:
 
 
 
+async def get_run_timeline_data(leader_run_id: str) -> dict:
+    """Return leader row + enriched sub-agent rows (with result confidence/tokens) for timeline view."""
+    pool = await get_pool()
+    leader = await pool.fetchrow(
+        """
+        SELECT run_id::text, task_description, status, started_at, completed_at
+        FROM agent_runs WHERE run_id = $1
+        """,
+        leader_run_id,
+    )
+    rows = await pool.fetch(
+        """
+        SELECT
+            r.run_id::text,
+            r.task_id::text,
+            r.task_description,
+            r.status,
+            r.started_at,
+            r.completed_at,
+            r.failure_reason,
+            r.failed_at_step,
+            r.error_message,
+            res.confidence,
+            res.token_count,
+            res.model_used
+        FROM agent_runs r
+        LEFT JOIN agent_results res ON res.run_id = r.run_id
+        WHERE r.parent_run_id = $1
+        ORDER BY r.started_at, r.run_id
+        """,
+        leader_run_id,
+    )
+    return {"leader": dict(leader) if leader else None, "sub_agents": [dict(r) for r in rows]}
+
+
 async def count_recent_service_down(window_seconds: int = 60) -> int:
     """Circuit breaker: count service_down failures in recent window."""
     pool = await get_pool()

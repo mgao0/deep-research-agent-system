@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from shared.db import get_pool, close_pool, insert_run, now, get_admin_runs
+from shared.db import get_pool, close_pool, insert_run, now, get_admin_runs, get_run_timeline_data
 from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
@@ -246,6 +246,84 @@ async def admin_runs(limit: int = 20):
             }
             for r in runs
         ],
+    }
+
+
+@app.get("/timeline/{leader_run_id}")
+async def get_timeline(leader_run_id: str):
+    """
+    Execution timeline for a research run.
+    Returns per-sub-agent timing, retry grouping, and token stats.
+    """
+    data = await get_run_timeline_data(leader_run_id)
+    leader = data["leader"]
+    if not leader:
+        raise HTTPException(status_code=404, detail="run not found")
+
+    leader_start = leader["started_at"]
+    leader_end   = leader["completed_at"]
+
+    task_attempt_count: dict[str, int] = {}
+    sub_agents = []
+    for r in data["sub_agents"]:
+        task_id = r["task_id"]
+        task_attempt_count[task_id] = task_attempt_count.get(task_id, 0) + 1
+
+        started_offset = (
+            (r["started_at"] - leader_start).total_seconds()
+            if r["started_at"] and leader_start else None
+        )
+        duration = (
+            (r["completed_at"] - r["started_at"]).total_seconds()
+            if r["completed_at"] and r["started_at"] else None
+        )
+        sub_agents.append({
+            "run_id":                 r["run_id"],
+            "task_id":                r["task_id"],
+            "task":                   r["task_description"],
+            "status":                 r["status"],
+            "attempt":                task_attempt_count[task_id],
+            "started_at":             r["started_at"].isoformat() if r["started_at"] else None,
+            "completed_at":           r["completed_at"].isoformat() if r["completed_at"] else None,
+            "started_offset_seconds": started_offset,
+            "duration_seconds":       duration,
+            "failure_reason":         r["failure_reason"],
+            "failed_at_step":         r["failed_at_step"],
+            "error_message":          r["error_message"],
+            "confidence":             r["confidence"],
+            "token_count":            r["token_count"],
+            "model_used":             r["model_used"],
+        })
+
+    completed_durations = [
+        s["duration_seconds"] for s in sub_agents
+        if s["status"] == "completed" and s["duration_seconds"] is not None
+    ]
+    unique_tasks  = len(set(s["task_id"] for s in sub_agents))
+    total_retries = len(sub_agents) - unique_tasks
+    total_tokens  = sum(s["token_count"] or 0 for s in sub_agents)
+    leader_dur    = (
+        (leader_end - leader_start).total_seconds()
+        if leader_end and leader_start else None
+    )
+
+    return {
+        "run_id":           leader_run_id,
+        "query":            leader["task_description"],
+        "status":           leader["status"],
+        "started_at":       leader_start.isoformat() if leader_start else None,
+        "completed_at":     leader_end.isoformat()   if leader_end   else None,
+        "duration_seconds": leader_dur,
+        "sub_agents":       sub_agents,
+        "stats": {
+            "unique_tasks":         unique_tasks,
+            "total_attempts":       len(sub_agents),
+            "total_retries":        total_retries,
+            "total_tokens":         total_tokens,
+            "avg_duration_seconds": sum(completed_durations) / len(completed_durations) if completed_durations else None,
+            "min_duration_seconds": min(completed_durations) if completed_durations else None,
+            "max_duration_seconds": max(completed_durations) if completed_durations else None,
+        },
     }
 
 

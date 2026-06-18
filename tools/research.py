@@ -23,20 +23,43 @@ import subprocess
 import click
 import requests
 
-LEADER_URL = os.environ.get("LEADER_URL", "http://35.254.16.235:8080")
-NAMESPACE   = os.environ.get("K8S_NAMESPACE", "research")
+NAMESPACE = os.environ.get("K8S_NAMESPACE", "research")
+
+
+# ── URL resolution ─────────────────────────────────────────────────────────────
+
+def get_leader_url() -> str:
+    if url := os.environ.get("LEADER_URL"):
+        return url
+    try:
+        result = subprocess.run(
+            ["kubectl", "get", "service", "leader-service",
+             "-n", NAMESPACE, "-o", "jsonpath={.status.loadBalancer.ingress[0].ip}"],
+            capture_output=True, text=True, timeout=10,
+        )
+        ip = result.stdout.strip()
+        if ip:
+            return f"http://{ip}:8080"
+    except Exception:
+        pass
+    click.echo(
+        "error: could not resolve leader URL — set LEADER_URL or ensure kubectl is configured",
+        err=True,
+    )
+    sys.exit(1)
 
 
 # ── HTTP helper ────────────────────────────────────────────────────────────────
 
 def api(method: str, path: str, **kwargs):
-    url = f"{LEADER_URL}{path}"
+    leader_url = get_leader_url()
+    url = f"{leader_url}{path}"
     try:
         resp = requests.request(method, url, timeout=15, **kwargs)
         resp.raise_for_status()
         return resp.json()
     except requests.exceptions.ConnectionError:
-        click.echo(f"error: cannot connect to leader at {LEADER_URL}", err=True)
+        click.echo(f"error: cannot connect to leader at {leader_url}", err=True)
         sys.exit(1)
     except requests.exceptions.HTTPError as e:
         click.echo(f"error: {e.response.status_code} {e.response.text}", err=True)
@@ -59,7 +82,7 @@ def submit(query):
     """Submit a research query and print the run_id."""
     data = api("POST", "/research", json={"query": query})
     click.echo(data["run_id"])
-    click.echo(f"hint: python tools/research.py status {data['run_id']}", err=True)
+    click.echo(f"  hint: python tools/research.py status {data['run_id']}", err=True)
 
 
 # ── status ─────────────────────────────────────────────────────────────────────
