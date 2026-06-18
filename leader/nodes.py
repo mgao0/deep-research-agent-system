@@ -240,13 +240,39 @@ async def wait_for_results_node(state: LeaderState) -> dict:
     """
     from leader.spawn import spawn_sub_agent
 
-    spawned_run_ids = list(state["spawned_run_ids"])
-    run_to_task = dict(state["run_to_task"])
-    task_to_thread = dict(state["task_to_thread"])
-    task_to_desc = dict(state["task_to_desc"])
-    completed_results = list(state["completed_results"])
-    collected_run_ids = {r["run_id"] for r in completed_results}
     leader_run_id = state["leader_run_id"]
+
+    # Seed from checkpoint
+    spawned_run_ids = list(state["spawned_run_ids"])
+    run_to_task     = dict(state["run_to_task"])
+    task_to_thread  = dict(state["task_to_thread"])
+    task_to_desc    = dict(state["task_to_desc"])
+    completed_results  = list(state["completed_results"])
+    collected_run_ids  = {r["run_id"] for r in completed_results}
+
+    # Reconcile with DB so retry run IDs survive a leader crash.
+    # LangGraph only checkpoints state when a node returns; retries are
+    # appended to spawned_run_ids in memory mid-loop and are lost on crash.
+    # Pulling all sub-agent rows from DB recovers the full picture.
+    all_db_runs = await get_sub_agent_runs(leader_run_id)
+    for r in all_db_runs:
+        rid, tid = r["run_id"], r["task_id"]
+        if rid not in set(spawned_run_ids):
+            spawned_run_ids.append(rid)
+        run_to_task.setdefault(rid, tid)
+        task_to_thread.setdefault(tid, r["thread_id"])
+        task_to_desc.setdefault(tid, r["task_description"])
+
+    # Pre-populate completed_results for runs that finished before this resume
+    pre_completed = [
+        r["run_id"] for r in all_db_runs
+        if r["status"] == "completed" and r["run_id"] not in collected_run_ids
+    ]
+    if pre_completed:
+        extra = await get_results_for_run_ids(pre_completed)
+        completed_results.extend(extra)
+        collected_run_ids.update(pre_completed)
+        print(f"[Leader] Recovered {len(extra)} result(s) from DB after resume")
 
     print(f"[Leader] Waiting for {len(spawned_run_ids)} sub-agents")
 
