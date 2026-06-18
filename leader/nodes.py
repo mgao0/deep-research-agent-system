@@ -92,7 +92,8 @@ async def decompose_query_node(state: LeaderState) -> dict:
     """
     query = state["query"]
 
-    print(f"[Leader] Decomposing query: '{query}'")
+    leader_run_id = state["leader_run_id"]
+    print(f"[Leader {leader_run_id[:8]}] Decomposing query: '{query}'")
 
     response = await get_llm().complete(
         system=_SYSTEM_PROMPT,
@@ -117,7 +118,7 @@ async def decompose_query_node(state: LeaderState) -> dict:
     parsed = json.loads(raw)
     sub_topics = parsed["sub_topics"]
 
-    print(f"[Leader] Decomposed into {len(sub_topics)} sub-topics: {sub_topics}")
+    print(f"[Leader {leader_run_id[:8]}] Decomposed into {len(sub_topics)} sub-topics: {sub_topics}")
     return {"sub_topics": sub_topics}
 
 
@@ -132,8 +133,10 @@ async def spawn_sub_agents_node(state: LeaderState) -> dict:
     sub_topics = state["sub_topics"]
     leader_run_id = state["leader_run_id"]
 
+    leader_run_id = state["leader_run_id"]
+
     if await circuit_is_open():
-        print("[Leader] Circuit breaker open — service down, skipping spawn")
+        print(f"[Leader {leader_run_id[:8]}] Circuit breaker open — service down, skipping spawn")
         return {}
 
     spawned_run_ids = list(state["spawned_run_ids"])
@@ -143,7 +146,7 @@ async def spawn_sub_agents_node(state: LeaderState) -> dict:
 
     for topic in sub_topics:
         if len(spawned_run_ids) >= MAX_PARALLEL_SUB_AGENTS:
-            print(f"[Leader] Hit MAX_PARALLEL_SUB_AGENTS={MAX_PARALLEL_SUB_AGENTS}, queuing remaining")
+            print(f"[Leader {leader_run_id[:8]}] Hit MAX_PARALLEL_SUB_AGENTS={MAX_PARALLEL_SUB_AGENTS}, queuing remaining")
             break
 
         task_id = str(uuid.uuid4())
@@ -163,7 +166,7 @@ async def spawn_sub_agents_node(state: LeaderState) -> dict:
         task_to_thread[task_id] = thread_id
         task_to_desc[task_id] = topic
 
-        print(f"[Leader] Spawned sub-agent run_id={run_id} topic='{topic}'")
+        print(f"[Leader {leader_run_id[:8]}] Spawned sub-agent run_id={run_id} topic='{topic}'")
 
     return {
         "spawned_run_ids": spawned_run_ids,
@@ -192,11 +195,11 @@ async def _handle_failure(
 
     attempt_count = await count_task_attempts(task_id, leader_run_id)
     await fail_run(run_id=run_id, failure_reason=failure_reason, error_message=error_message)
-    print(f"[Leader] Sub-agent {run_id} failed: {failure_reason} (attempt {attempt_count})")
+    print(f"[Leader {leader_run_id[:8]}] Sub-agent {run_id} failed: {failure_reason} (attempt {attempt_count})")
 
     # circuit breaker: skip retry if service is systemically down
     if await circuit_is_open():
-        print("[Leader] Circuit open — not retrying")
+        print(f"[Leader {leader_run_id[:8]}] Circuit open — not retrying")
         return
 
     if attempt_count <= MAX_RETRIES:
@@ -210,10 +213,10 @@ async def _handle_failure(
         )
         spawned_run_ids.append(new_run_id)
         run_to_task[new_run_id] = task_id
-        print(f"[Leader] Retrying task {task_id} as run {new_run_id} (attempt {attempt_count + 1})")
+        print(f"[Leader {leader_run_id[:8]}] Retrying task {task_id} as run {new_run_id} (attempt {attempt_count + 1})")
 
     else:
-        print(f"[Leader] Task {task_id} exceeded max retries — decomposing")
+        print(f"[Leader {leader_run_id[:8]}] Task {task_id} exceeded max retries — decomposing")
         new_topics = await decompose_task(task_to_desc[task_id])
 
         new_runs = []
@@ -282,9 +285,9 @@ async def wait_for_results_node(state: LeaderState) -> dict:
         extra = await get_results_for_run_ids(pre_completed)
         completed_results.extend(extra)
         collected_run_ids.update(pre_completed)
-        print(f"[Leader] Recovered {len(extra)} result(s) from DB after resume")
+        print(f"[Leader {leader_run_id[:8]}] Recovered {len(extra)} result(s) from DB after resume")
 
-    print(f"[Leader] Waiting for {len(spawned_run_ids)} sub-agents")
+    print(f"[Leader {leader_run_id[:8]}] Waiting for {len(spawned_run_ids)} sub-agents")
 
     while True:
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
@@ -335,7 +338,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
             new_results = await get_results_for_run_ids(newly_completed_ids)
             completed_results.extend(new_results)
             collected_run_ids.update(newly_completed_ids)
-            print(f"[Leader] Collected {len(new_results)} new results, total={len(completed_results)}")
+            print(f"[Leader {leader_run_id[:8]}] Collected {len(new_results)} new results, total={len(completed_results)}")
 
         # ── 4. check if all done ──────────────────────────────────────────────
         terminal_run_ids = {
@@ -343,7 +346,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
             if r["status"] in ("completed", "failed") and r["run_id"] in spawned_set
         }
         if terminal_run_ids >= spawned_set:
-            print(f"[Leader] All sub-agents terminal. Completed={len(completed_results)}")
+            print(f"[Leader {leader_run_id[:8]}] All sub-agents terminal. Completed={len(completed_results)}")
             break
 
     return {
@@ -422,7 +425,8 @@ async def synthesize_node(state: LeaderState) -> dict:
             + "\n".join(caveats)
         )
 
-    print(f"[Leader] Synthesizing {len(results)} results")
+    leader_run_id = state["leader_run_id"]
+    print(f"[Leader {leader_run_id[:8]}] Synthesizing {len(results)} results")
 
     response = await get_llm().complete(
         system=_SYSTEM_PROMPT,
@@ -445,5 +449,5 @@ async def synthesize_node(state: LeaderState) -> dict:
     )
 
     final_report = response.text
-    print("[Leader] Synthesis complete")
+    print(f"[Leader {leader_run_id[:8]}] Synthesis complete")
     return {"final_report": final_report}
