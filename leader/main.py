@@ -8,7 +8,6 @@ Leader entry point.
 
 import os
 import asyncio
-import signal
 import uuid
 
 from contextlib import asynccontextmanager
@@ -39,6 +38,10 @@ async def lifespan(app: FastAPI):
     await get_pool()
     _is_ready = True
     yield
+    # runs when uvicorn receives SIGTERM — guaranteed before process exits
+    if _is_active_leader:
+        await release_lease(POD_NAME)
+        await patch_pod_role(POD_NAME, "standby")
     await close_pool()
 
 
@@ -134,7 +137,7 @@ async def run_research(request: ResearchRequest):
     return ResearchSubmitResponse(
         run_id=leader_run_id,
         query=request.query,
-        message="Research started. Poll /status/{run_id} for progress and results.",
+        message=f"Research started. Poll /status/{leader_run_id} for progress and results.",
     )
 
 
@@ -230,29 +233,10 @@ async def run_server():
 
 async def main():
     """Start both the FastAPI server and leader election concurrently."""
-    loop = asyncio.get_running_loop()
-
-    def _on_shutdown():
-        print(f"[Leader] SIGTERM received — releasing lease before exit")
-        asyncio.create_task(_graceful_shutdown())
-
-    loop.add_signal_handler(signal.SIGTERM, _on_shutdown)
-
     await asyncio.gather(
         run_server(),
         run_leader_election(),
     )
-
-
-async def _graceful_shutdown():
-    global _is_active_leader
-    if _is_active_leader:
-        await release_lease(POD_NAME)
-        await patch_pod_role(POD_NAME, "standby")
-        _is_active_leader = False
-    # let uvicorn finish its own shutdown
-    await asyncio.sleep(1)
-    os.kill(os.getpid(), signal.SIGINT)
 
 
 if __name__ == "__main__":

@@ -124,7 +124,7 @@ async def get_sub_agent_runs(parent_run_id: str) -> list[dict]:
     pool = await get_pool()
     rows = await pool.fetch(
         """
-        SELECT run_id, task_id, task_description, status,
+        SELECT run_id::text, task_id::text, task_description, status,
                failure_reason, failed_at_step, timeout_at,
                started_at, completed_at, thread_id
         FROM agent_runs
@@ -141,7 +141,7 @@ async def get_timed_out_runs(parent_run_id: str) -> list[dict]:
     pool = await get_pool()
     rows = await pool.fetch(
         """
-        SELECT run_id, task_id, task_description,
+        SELECT run_id::text, task_id::text, task_description,
                thread_id, timeout_at, started_at
         FROM agent_runs
         WHERE parent_run_id = $1
@@ -212,7 +212,7 @@ async def get_results_for_run_ids(run_ids: list[str]) -> list[dict]:
     pool = await get_pool()
     rows = await pool.fetch(
         """
-        SELECT r.run_id, r.task_description, r.task_id,
+        SELECT r.run_id::text, r.task_description, r.task_id::text,
                res.payload, res.confidence, res.token_count,
                res.checkpoint_id, res.thread_id
         FROM agent_results res
