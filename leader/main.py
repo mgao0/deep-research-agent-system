@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from shared.db import get_pool, close_pool, insert_run, now, get_admin_runs, reset_circuit_breaker
+from shared.db import get_pool, close_pool, insert_run, now, get_admin_runs
 from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
@@ -246,22 +246,6 @@ async def admin_runs(limit: int = 20):
             }
             for r in runs
         ],
-    }
-
-
-@app.post("/admin/circuit/reset")
-async def admin_circuit_reset():
-    """
-    Manually close the circuit breaker by shifting recent service_down rows
-    outside the detection window. Use when the underlying service has recovered
-    but the window hasn't expired yet.
-    """
-    from shared.models import CIRCUIT_BREAKER_WINDOW_SECONDS
-
-    rows_affected = await reset_circuit_breaker(CIRCUIT_BREAKER_WINDOW_SECONDS)
-    return {
-        "reset":         True,
-        "rows_affected": rows_affected,
     }
 
 
