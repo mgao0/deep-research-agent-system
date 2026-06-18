@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from shared.db import get_pool, close_pool, insert_run, now
+from shared.db import get_pool, close_pool, insert_run, now, get_admin_runs, reset_circuit_breaker
 from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
@@ -195,6 +195,73 @@ async def get_status(leader_run_id: str):
             }
             for r in runs
         ],
+    }
+
+
+# ── Admin endpoints ───────────────────────────────────────────────────────────
+
+@app.get("/admin/status")
+async def admin_status():
+    """
+    Current system state: pod role, circuit breaker, active run count.
+    Useful for a quick health check without needing kubectl.
+    """
+    from shared.db import count_recent_service_down
+    from shared.models import CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS
+
+    recent_failures = await count_recent_service_down(CIRCUIT_BREAKER_WINDOW_SECONDS)
+
+    return {
+        "pod":  POD_NAME,
+        "role": "active" if _is_active_leader else "standby",
+        "circuit_breaker": {
+            "open":                  recent_failures >= CIRCUIT_BREAKER_THRESHOLD,
+            "recent_service_down":   recent_failures,
+            "threshold":             CIRCUIT_BREAKER_THRESHOLD,
+            "window_seconds":        CIRCUIT_BREAKER_WINDOW_SECONDS,
+        },
+    }
+
+
+@app.get("/admin/runs")
+async def admin_runs(limit: int = 20):
+    """
+    Recent leader runs with per-run sub-agent status counts.
+    """
+    runs = await get_admin_runs(limit=limit)
+    return {
+        "runs": [
+            {
+                "run_id":     r["run_id"],
+                "query":      r["query"],
+                "status":     r["status"],
+                "started_at": r["started_at"].isoformat() if r["started_at"] else None,
+                "completed_at": r["completed_at"].isoformat() if r["completed_at"] else None,
+                "sub_agents": {
+                    "total":     r["total"],
+                    "completed": r["completed"],
+                    "failed":    r["failed"],
+                    "running":   r["running"],
+                },
+            }
+            for r in runs
+        ],
+    }
+
+
+@app.post("/admin/circuit/reset")
+async def admin_circuit_reset():
+    """
+    Manually close the circuit breaker by shifting recent service_down rows
+    outside the detection window. Use when the underlying service has recovered
+    but the window hasn't expired yet.
+    """
+    from shared.models import CIRCUIT_BREAKER_WINDOW_SECONDS
+
+    rows_affected = await reset_circuit_breaker(CIRCUIT_BREAKER_WINDOW_SECONDS)
+    return {
+        "reset":         True,
+        "rows_affected": rows_affected,
     }
 
 

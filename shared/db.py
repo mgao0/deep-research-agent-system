@@ -182,6 +182,53 @@ async def count_task_attempts(task_id: str, parent_run_id: str) -> int:
     )
 
 
+async def get_admin_runs(limit: int = 20) -> list[dict]:
+    """Return recent leader runs with per-run sub-agent status counts."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT
+            r.run_id::text,
+            r.task_description          AS query,
+            r.status,
+            r.started_at,
+            r.completed_at,
+            COUNT(sa.run_id)                                            AS total,
+            COUNT(sa.run_id) FILTER (WHERE sa.status = 'completed')    AS completed,
+            COUNT(sa.run_id) FILTER (WHERE sa.status = 'failed')       AS failed,
+            COUNT(sa.run_id) FILTER (WHERE sa.status = 'running')      AS running
+        FROM agent_runs r
+        LEFT JOIN agent_runs sa ON sa.parent_run_id = r.run_id
+        WHERE r.agent_role = 'leader'
+        GROUP BY r.run_id, r.task_description, r.status, r.started_at, r.completed_at
+        ORDER BY r.started_at DESC
+        LIMIT $1
+        """,
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def reset_circuit_breaker(window_seconds: int) -> int:
+    """
+    Shift recent service_down rows outside the circuit breaker window so
+    count_recent_service_down() returns 0 immediately.
+    Returns the number of rows affected.
+    """
+    pool = await get_pool()
+    result = await pool.execute(
+        """
+        UPDATE agent_runs
+        SET completed_at = now() - ($1 || ' seconds')::interval - interval '1 second'
+        WHERE failure_reason = 'service_down'
+          AND completed_at  > now() - ($1 || ' seconds')::interval
+        """,
+        str(window_seconds),
+    )
+    # result is "UPDATE N" — extract the count
+    return int(result.split()[-1])
+
+
 async def count_recent_service_down(window_seconds: int = 60) -> int:
     """Circuit breaker: count service_down failures in recent window."""
     pool = await get_pool()
