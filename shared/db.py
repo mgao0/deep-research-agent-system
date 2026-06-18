@@ -119,6 +119,21 @@ async def fail_run(
     return result == "UPDATE 1"
 
 
+async def get_interrupted_leader_runs() -> list[dict]:
+    """Find leader runs still in 'running' status — to be resumed after failover."""
+    pool = await get_pool()
+    rows = await pool.fetch(
+        """
+        SELECT run_id::text, thread_id, task_description
+        FROM agent_runs
+        WHERE agent_role = 'leader'
+          AND status     = 'running'
+        ORDER BY started_at
+        """,
+    )
+    return [dict(r) for r in rows]
+
+
 async def get_sub_agent_runs(parent_run_id: str) -> list[dict]:
     """Get current state of all sub-agents for a leader run."""
     pool = await get_pool()

@@ -88,16 +88,22 @@ class ResearchSubmitResponse(BaseModel):
 
 
 async def _run_research_graph(leader_run_id: str, thread_id: str, query: str) -> None:
-    """Background task — runs the full research graph and writes synthesis to DB."""
+    """Background task — runs or resumes the research graph and writes synthesis to DB."""
     from shared.db import complete_run_with_result, fail_run
     from shared.models import FailureReason
     try:
         graph = await build_graph()
         config = {"configurable": {"thread_id": thread_id}}
-        result = await graph.ainvoke(
-            initial_leader_state(query, leader_run_id),
-            config=config,
-        )
+
+        existing = await graph.aget_state(config)
+        if existing and existing.values:
+            print(f"[Leader] Resuming run {leader_run_id} from checkpoint (next={existing.next})")
+            result = await graph.ainvoke(None, config=config)
+        else:
+            result = await graph.ainvoke(
+                initial_leader_state(query, leader_run_id),
+                config=config,
+            )
         final_report = result.get("final_report") or "No report generated"
         await complete_run_with_result(
             run_id=leader_run_id,
@@ -194,6 +200,24 @@ async def get_status(leader_run_id: str):
 
 # ── Leader election loop ───────────────────────────────────────────────────────
 
+async def resume_interrupted_runs() -> None:
+    """
+    After acquiring the lease, find any leader runs that were in-flight when the
+    previous leader died and resume them from their LangGraph checkpoints.
+    Results written during the leadership gap are collected naturally on the first
+    poll cycle of wait_for_results_node.
+    """
+    from shared.db import get_interrupted_leader_runs
+    runs = await get_interrupted_leader_runs()
+    if not runs:
+        return
+    print(f"[Leader] Resuming {len(runs)} interrupted run(s) after failover")
+    for run in runs:
+        asyncio.create_task(_run_research_graph(
+            run["run_id"], run["thread_id"], run["task_description"],
+        ))
+
+
 async def run_leader_election():
     """
     Main leader election loop.
@@ -206,6 +230,9 @@ async def run_leader_election():
         await watch_for_lease(POD_NAME)
         await patch_pod_role(POD_NAME, "active")
         _is_active_leader = True
+
+        # resume any runs that were interrupted when the previous leader died
+        await resume_interrupted_runs()
 
         try:
             # renew lease in background while we're active

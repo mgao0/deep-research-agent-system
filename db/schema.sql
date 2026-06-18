@@ -33,9 +33,6 @@ CREATE TABLE IF NOT EXISTS agent_runs (
                                         'llm_timeout',
                                         'service_down',
                                         'sub_agent_timeout',
-                                        'oom_killed',
-                                        'node_eviction',
-                                        'startup_failure',
                                         'unknown'
                                     )),
     failed_at_step      TEXT,

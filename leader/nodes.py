@@ -12,14 +12,12 @@ import uuid
 from datetime import timedelta
 from typing import TypedDict, List, Optional, Any
 
-import anthropic
-
+from shared.llm import get_llm
 from shared.models import (
-    FailureReason, ANTHROPIC_MODEL,
+    FailureReason,
     MAX_PARALLEL_SUB_AGENTS, MAX_RETRIES,
     POLL_INTERVAL_SECONDS, SUB_AGENT_TIMEOUT_SECONDS,
     CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS,
-    CIRCUIT_BREAKER_COOLDOWN_SECONDS,
 )
 from shared.db import (
     get_sub_agent_runs, get_timed_out_runs, fail_run,
@@ -68,12 +66,6 @@ def initial_leader_state(query: str, leader_run_id: str) -> LeaderState:
     )
 
 
-# ── Anthropic client ───────────────────────────────────────────────────────────
-
-def get_client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
-
-
 # ── Circuit breaker ────────────────────────────────────────────────────────────
 
 async def circuit_is_open() -> bool:
@@ -89,14 +81,11 @@ async def decompose_query_node(state: LeaderState) -> dict:
     Leader uses LLM to break the query into focused, roughly equal sub-topics.
     Sub-topics should be independently researchable.
     """
-    client = get_client()
     query = state["query"]
 
     print(f"[Leader] Decomposing query: '{query}'")
 
-    response = client.messages.create(
-        model=ANTHROPIC_MODEL,
-        max_tokens=1000,
+    response = await get_llm().complete(
         messages=[{
             "role": "user",
             "content": (
@@ -110,9 +99,10 @@ async def decompose_query_node(state: LeaderState) -> dict:
                 "Return ONLY valid JSON: {\"sub_topics\": [\"...\", \"...\"]}"
             )
         }],
+        max_tokens=1000,
     )
 
-    raw = response.content[0].text.strip()
+    raw = response.text.strip()
     raw = raw.replace("```json", "").replace("```", "").strip()
     parsed = json.loads(raw)
     sub_topics = parsed["sub_topics"]
@@ -132,7 +122,6 @@ async def spawn_sub_agents_node(state: LeaderState) -> dict:
     sub_topics = state["sub_topics"]
     leader_run_id = state["leader_run_id"]
 
-    # check circuit breaker before spawning anything
     if await circuit_is_open():
         print("[Leader] Circuit breaker open — service down, skipping spawn")
         return {}
@@ -218,6 +207,9 @@ async def wait_for_results_node(state: LeaderState) -> dict:
 
             print(f"[Leader] Sub-agent {run_id} timed out (attempt {attempt_count})")
 
+            # circuit breaker: sub-agents write service_down to agent_runs;
+            # leader counts recent failures here and skips retrying while open.
+            # the circuit self-heals once failures age out of CIRCUIT_BREAKER_WINDOW_SECONDS.
             if await circuit_is_open():
                 print("[Leader] Circuit open — not retrying timed out sub-agent")
                 continue
@@ -304,10 +296,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
 
 async def decompose_task(task_description: str) -> list[str]:
     """Ask LLM to split a complex task into smaller sub-tasks."""
-    client = get_client()
-    response = client.messages.create(
-        model=ANTHROPIC_MODEL,
-        max_tokens=500,
+    response = await get_llm().complete(
         messages=[{
             "role": "user",
             "content": (
@@ -317,8 +306,9 @@ async def decompose_task(task_description: str) -> list[str]:
                 "Return ONLY valid JSON: {\"sub_tasks\": [\"...\", \"...\"]}"
             )
         }],
+        max_tokens=500,
     )
-    raw = response.content[0].text.strip().replace("```json", "").replace("```", "").strip()
+    raw = response.text.strip().replace("```json", "").replace("```", "").strip()
     return json.loads(raw)["sub_tasks"]
 
 
@@ -327,7 +317,6 @@ async def synthesize_node(state: LeaderState) -> dict:
     Leader synthesizes all sub-agent results into a final coherent report.
     Surfaces contradictions and low-confidence findings explicitly.
     """
-    client = get_client()
     query = state["query"]
     results = state["completed_results"]
 
@@ -366,9 +355,7 @@ async def synthesize_node(state: LeaderState) -> dict:
 
     print(f"[Leader] Synthesizing {len(results)} results")
 
-    response = client.messages.create(
-        model=ANTHROPIC_MODEL,
-        max_tokens=3000,
+    response = await get_llm().complete(
         messages=[{
             "role": "user",
             "content": (
@@ -384,8 +371,9 @@ async def synthesize_node(state: LeaderState) -> dict:
                 "5. If any sub-topics had web search limitations, note this in conclusions"
             )
         }],
+        max_tokens=3000,
     )
 
-    final_report = response.content[0].text
+    final_report = response.text
     print("[Leader] Synthesis complete")
     return {"final_report": final_report}

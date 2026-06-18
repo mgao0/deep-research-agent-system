@@ -20,8 +20,6 @@ CIRCUIT_BREAKER_WINDOW_SECONDS = int(os.environ.get("CIRCUIT_BREAKER_WINDOW_SECO
 CIRCUIT_BREAKER_THRESHOLD = int(os.environ.get("CIRCUIT_BREAKER_THRESHOLD", "3"))
 CIRCUIT_BREAKER_COOLDOWN_SECONDS = int(os.environ.get("CIRCUIT_BREAKER_COOLDOWN_SECONDS", "120"))
 
-ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
-
 
 # ── Agent state types ──────────────────────────────────────────────────────────
 
@@ -63,9 +61,6 @@ class FailureReason:
     LLM_TIMEOUT       = "llm_timeout"
     SERVICE_DOWN      = "service_down"
     SUB_AGENT_TIMEOUT = "sub_agent_timeout"
-    OOM_KILLED        = "oom_killed"
-    NODE_EVICTION     = "node_eviction"
-    STARTUP_FAILURE   = "startup_failure"
     UNKNOWN           = "unknown"
 
 
