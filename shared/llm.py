@@ -36,7 +36,7 @@ class LLMResponse:
 class LLMBackend:
     model_name: str
 
-    async def complete(self, messages: List[Dict], max_tokens: int) -> LLMResponse:
+    async def complete(self, messages: List[Dict], max_tokens: int, system: Optional[str] = None) -> LLMResponse:
         raise NotImplementedError
 
 
@@ -48,14 +48,13 @@ class AnthropicBackend(LLMBackend):
         self.model_name = os.environ.get("LLM_MODEL", "claude-sonnet-4-6")
         self._client = anthropic.AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
 
-    async def complete(self, messages: List[Dict], max_tokens: int) -> LLMResponse:
+    async def complete(self, messages: List[Dict], max_tokens: int, system: Optional[str] = None) -> LLMResponse:
         import anthropic
         try:
-            response = await self._client.messages.create(
-                model=self.model_name,
-                max_tokens=max_tokens,
-                messages=messages,
-            )
+            kwargs = dict(model=self.model_name, max_tokens=max_tokens, messages=messages)
+            if system:
+                kwargs["system"] = system
+            response = await self._client.messages.create(**kwargs)
             return LLMResponse(
                 text=response.content[0].text,
                 input_tokens=response.usage.input_tokens,
