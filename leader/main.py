@@ -8,6 +8,7 @@ Leader entry point.
 
 import os
 import asyncio
+import signal
 import uuid
 
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from leader.graph import build_graph
 from leader.nodes import initial_leader_state, LeaderState
 from leader.failover import (
     watch_for_lease, renew_lease_loop, reconcile_after_failover, patch_pod_role,
+    release_lease,
 )
 
 
@@ -228,10 +230,29 @@ async def run_server():
 
 async def main():
     """Start both the FastAPI server and leader election concurrently."""
+    loop = asyncio.get_running_loop()
+
+    def _on_shutdown():
+        print(f"[Leader] SIGTERM received — releasing lease before exit")
+        asyncio.create_task(_graceful_shutdown())
+
+    loop.add_signal_handler(signal.SIGTERM, _on_shutdown)
+
     await asyncio.gather(
         run_server(),
         run_leader_election(),
     )
+
+
+async def _graceful_shutdown():
+    global _is_active_leader
+    if _is_active_leader:
+        await release_lease(POD_NAME)
+        await patch_pod_role(POD_NAME, "standby")
+        _is_active_leader = False
+    # let uvicorn finish its own shutdown
+    await asyncio.sleep(1)
+    os.kill(os.getpid(), signal.SIGINT)
 
 
 if __name__ == "__main__":

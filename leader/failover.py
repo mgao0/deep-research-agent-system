@@ -131,6 +131,34 @@ async def try_acquire_lease(pod_name: str) -> bool:
             return False
 
 
+async def release_lease(pod_name: str) -> None:
+    """
+    Explicitly release the lease on graceful shutdown so the standby can
+    acquire it immediately instead of waiting for LEASE_DURATION_SECONDS.
+    """
+    import asyncio
+    from kubernetes import client as k8s_client
+    coord = _get_k8s_coordination_client()
+    loop = asyncio.get_event_loop()
+    try:
+        lease = await loop.run_in_executor(
+            None,
+            lambda: coord.read_namespaced_lease(LEASE_NAME, LEASE_NAMESPACE),
+        )
+        if lease.spec.holder_identity != pod_name:
+            return  # we don't hold it, nothing to release
+        # clear holder so standby can acquire without waiting for expiry
+        lease.spec.holder_identity = None
+        lease.spec.renew_time = None
+        await loop.run_in_executor(
+            None,
+            lambda: coord.replace_namespaced_lease(LEASE_NAME, LEASE_NAMESPACE, lease),
+        )
+        print(f"[Lease] {pod_name} released lease")
+    except Exception as e:
+        print(f"[Lease] Failed to release lease: {e}")
+
+
 async def renew_lease(pod_name: str) -> bool:
     """Renew lease to signal this pod is still alive."""
     import asyncio

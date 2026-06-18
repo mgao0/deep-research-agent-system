@@ -12,6 +12,9 @@ spec:
                                        # leader detects via timeout_at polling
 
   template:
+    metadata:
+      labels:
+        app: sub-agent
     spec:
       restartPolicy: Never             # never restart — leader spawns fresh instance
 

@@ -77,6 +77,12 @@ spec:
         - name: SUB_AGENT_IMAGE
           value: "us-central1-docker.pkg.dev/reinforce-labs-assessment/reinforce-labs-assessment-sub-agent/sub-agent:latest"
 
+        - name: CLOUD_SQL_INSTANCE
+          value: "reinforce-labs-assessment:us-west1:reinforce-labs-assessment"
+
+        - name: CLOUD_SQL_PROXY_IMAGE
+          value: "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2"
+
         envFrom:
         - configMapRef:
             name: leader-config

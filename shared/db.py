@@ -15,11 +15,21 @@ _pool: Optional[asyncpg.Pool] = None
 async def get_pool() -> asyncpg.Pool:
     global _pool
     if _pool is None:
-        _pool = await asyncpg.create_pool(
-            dsn=os.environ["DB_URL"],
-            min_size=2,
-            max_size=10,
-        )
+        import asyncio
+        for attempt in range(10):
+            try:
+                _pool = await asyncpg.create_pool(
+                    dsn=os.environ["DB_URL"],
+                    min_size=2,
+                    max_size=10,
+                )
+                break
+            except Exception as e:
+                if attempt == 9:
+                    raise
+                wait = 2 ** attempt
+                print(f"[DB] Connection attempt {attempt + 1} failed, retrying in {wait}s: {e}")
+                await asyncio.sleep(wait)
     return _pool
 
 

@@ -25,7 +25,7 @@ from sub_agent.nodes import (
 async def build_graph():
     """Build and compile the sub-agent graph with Postgres checkpointer."""
 
-    conn = await psycopg.AsyncConnection.connect(os.environ["DB_URL"])
+    conn = await psycopg.AsyncConnection.connect(os.environ["DB_URL"], autocommit=True)
     checkpointer = AsyncPostgresSaver(conn)
     await checkpointer.setup()
 

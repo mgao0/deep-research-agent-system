@@ -60,6 +60,8 @@ async def _spawn_k8s_job(run_id: str, task_description: str, thread_id: str, par
     job_name = f"sub-agent-{run_id[:8]}"
     namespace = os.environ.get("K8S_NAMESPACE", "research")
     image = os.environ.get("SUB_AGENT_IMAGE", "sub-agent:latest")
+    cloud_sql_proxy_image = os.environ.get("CLOUD_SQL_PROXY_IMAGE", "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2")
+    cloud_sql_instance = os.environ["CLOUD_SQL_INSTANCE"]
     task_id = run_id  # passed through env
 
     job = k8s_client.V1Job(
@@ -72,6 +74,9 @@ async def _spawn_k8s_job(run_id: str, task_description: str, thread_id: str, par
             backoff_limit=0,                          # no K8s retry — leader handles retry
             active_deadline_seconds=int(os.environ.get("SUB_AGENT_TIMEOUT_SECONDS", "300")),
             template=k8s_client.V1PodTemplateSpec(
+                metadata=k8s_client.V1ObjectMeta(
+                    labels={"app": "sub-agent", "run-id": run_id[:8]},
+                ),
                 spec=k8s_client.V1PodSpec(
                     restart_policy="Never",
                     containers=[
@@ -114,7 +119,44 @@ async def _spawn_k8s_job(run_id: str, task_description: str, thread_id: str, par
                                 requests={"cpu": "250m", "memory": "256Mi"},
                                 limits={"cpu": "500m",  "memory": "512Mi"},
                             ),
-                        )
+                        ),
+                        k8s_client.V1Container(
+                            name="cloud-sql-proxy",
+                            image=cloud_sql_proxy_image,
+                            args=[
+                                "--structured-logs",
+                                "--port=5432",
+                                cloud_sql_instance,
+                            ],
+                            env=[
+                                k8s_client.V1EnvVar(
+                                    name="GOOGLE_APPLICATION_CREDENTIALS",
+                                    value="/secrets/service-account-key.json",
+                                ),
+                            ],
+                            volume_mounts=[
+                                k8s_client.V1VolumeMount(
+                                    name="sa-key",
+                                    mount_path="/secrets",
+                                    read_only=True,
+                                ),
+                            ],
+                            resources=k8s_client.V1ResourceRequirements(
+                                requests={"cpu": "50m", "memory": "64Mi"},
+                                limits={"cpu": "100m", "memory": "128Mi"},
+                            ),
+                            security_context=k8s_client.V1SecurityContext(
+                                run_as_non_root=True,
+                            ),
+                        ),
+                    ],
+                    volumes=[
+                        k8s_client.V1Volume(
+                            name="sa-key",
+                            secret=k8s_client.V1SecretVolumeSource(
+                                secret_name="cloud-sql-sa-key",
+                            ),
+                        ),
                     ],
                 )
             ),

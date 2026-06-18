@@ -59,6 +59,12 @@ async def main():
 
     finally:
         await close_pool()
+        # Signal the Cloud SQL proxy sidecar to exit so the Job pod completes.
+        # Without this, the proxy runs indefinitely and the pod lingers until
+        # activeDeadlineSeconds kills it.
+        import subprocess, shutil
+        if shutil.which("pkill"):
+            subprocess.run(["pkill", "-f", "cloud-sql-proxy"], check=False)
 
 
 if __name__ == "__main__":
