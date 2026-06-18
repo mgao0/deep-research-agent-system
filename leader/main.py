@@ -350,23 +350,37 @@ class _ResearchCollector:
 
         # ── Leader runs ─────────────────────────────────────────────────────────
         g = GaugeMetricFamily(
-            "research_leader_runs",
-            "Leader runs by status (running / completed / failed)",
+            "research_leader_runs_active",
+            "Leader runs currently in progress",
+        )
+        g.add_metric([], d["runs_by_status"].get(RunStatus.RUNNING, 0))
+        yield g
+
+        c = CounterMetricFamily(
+            "research_leader_runs_total",
+            "Leader runs that have reached a terminal state",
             labels=["status"],
         )
-        for status in ("running", "completed", "failed"):
-            g.add_metric([status], d["runs_by_status"].get(status, 0))
-        yield g
+        for status in (RunStatus.COMPLETED, RunStatus.FAILED):
+            c.add_metric([status], d["runs_by_status"].get(status, 0))
+        yield c
 
         # ── Sub-agent runs ──────────────────────────────────────────────────────
         g = GaugeMetricFamily(
-            "research_sub_agents",
-            "Sub-agent runs by status (running / completed / failed)",
+            "research_sub_agents_active",
+            "Sub-agent runs currently in progress",
+        )
+        g.add_metric([], d["sub_agents_by_status"].get(RunStatus.RUNNING, 0))
+        yield g
+
+        c = CounterMetricFamily(
+            "research_sub_agents_total",
+            "Sub-agent runs that have reached a terminal state",
             labels=["status"],
         )
-        for status in ("running", "completed", "failed"):
-            g.add_metric([status], d["sub_agents_by_status"].get(status, 0))
-        yield g
+        for status in (RunStatus.COMPLETED, RunStatus.FAILED):
+            c.add_metric([status], d["sub_agents_by_status"].get(status, 0))
+        yield c
 
         # ── Circuit breaker ─────────────────────────────────────────────────────
         g = GaugeMetricFamily(
