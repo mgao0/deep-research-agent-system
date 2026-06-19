@@ -47,9 +47,11 @@ async def lifespan(app: FastAPI):
     _is_ready = True
     yield
     # runs when uvicorn receives SIGTERM — guaranteed before process exits
+    # patch to standby BEFORE releasing the lease so the new pod never races
+    # in and labels itself active while this pod still shows active
     if _is_active_leader:
-        await release_lease(POD_NAME)
         await patch_pod_role(POD_NAME, "standby")
+        await release_lease(POD_NAME)
     await close_pool()
 
 
