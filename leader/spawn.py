@@ -8,7 +8,7 @@ import uuid
 from datetime import timedelta
 
 from shared.db import insert_run, now
-from shared.models import SUB_AGENT_TIMEOUT_SECONDS
+from shared.models import AgentRole, SUB_AGENT_TIMEOUT_SECONDS
 
 
 async def spawn_sub_agent(
@@ -30,7 +30,7 @@ async def spawn_sub_agent(
         run_id=run_id,
         task_id=task_id,
         thread_id=thread_id,
-        agent_role="sub_agent",
+        agent_role=AgentRole.SUB_AGENT,
         task_description=task_description,
         parent_run_id=parent_run_id,
         timeout_at=timeout_at,

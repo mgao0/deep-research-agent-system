@@ -11,6 +11,7 @@ from datetime import timedelta
 # ── Config ─────────────────────────────────────────────────────────────────────
 
 MAX_PARALLEL_SUB_AGENTS = int(os.environ.get("MAX_PARALLEL_SUB_AGENTS", "5"))
+MAX_SUB_AGENTS_PER_RUN  = int(os.environ.get("MAX_SUB_AGENTS_PER_RUN",  "15"))
 SUB_AGENT_TIMEOUT_SECONDS = int(os.environ.get("SUB_AGENT_TIMEOUT_SECONDS", "300"))
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "2"))
 POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", "5"))

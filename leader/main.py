@@ -18,13 +18,22 @@ from prometheus_client import CollectorRegistry, generate_latest, CONTENT_TYPE_L
 from prometheus_client.core import GaugeMetricFamily
 from fastapi.responses import Response
 
+import json
+
+import uvicorn
+
 from shared.db import (
     get_pool, close_pool, insert_run, now,
     get_admin_runs, get_run_timeline_data, get_prometheus_metrics,
+    get_sub_agent_runs, get_interrupted_leader_runs,
+    complete_run_with_result, fail_run,
 )
-from shared.models import AgentRole, Confidence, ResultType, RunStatus
+from shared.models import (
+    AgentRole, Confidence, ResultType, RunStatus,
+    METRICS_SCRAPE_WINDOW_SECONDS,
+)
 from leader.graph import build_graph
-from leader.nodes import initial_leader_state, LeaderState
+from leader.nodes import initial_leader_state, LeaderState, circuit_is_open
 from leader.failover import (
     watch_for_lease, renew_lease_loop, reconcile_after_failover, patch_pod_role,
     release_lease,
@@ -108,7 +117,6 @@ class ResearchSubmitResponse(BaseModel):
 
 async def _run_research_graph(leader_run_id: str, thread_id: str, query: str) -> None:
     """Background task — runs or resumes the research graph and writes synthesis to DB."""
-    from shared.db import complete_run_with_result, fail_run
     from shared.models import FailureReason
     try:
         graph = await build_graph()
@@ -172,8 +180,6 @@ async def get_status(leader_run_id: str):
     Get current status of a research run.
     Returns final_report once synthesis is complete.
     """
-    import json as _json
-    from shared.db import get_sub_agent_runs
     pool = await get_pool()
 
     leader_row = await pool.fetchrow(
@@ -194,7 +200,7 @@ async def get_status(leader_run_id: str):
         leader_run_id,
     )
     if synthesis:
-        payload = _json.loads(synthesis["payload"])
+        payload = json.loads(synthesis["payload"])
         final_report = payload.get("report")
 
     return {
@@ -225,8 +231,6 @@ async def admin_status():
     Current system state: pod role, circuit breaker, active run count.
     Useful for a quick health check without needing kubectl.
     """
-    from leader.nodes import circuit_is_open
-
     return {
         "pod":  POD_NAME,
         "role": "active" if _is_active_leader else "standby",
@@ -411,8 +415,6 @@ async def metrics():
     Prometheus metrics endpoint.
     Scrape with: prometheus.yml scrape_config target pointing at this pod/service.
     """
-    from shared.models import METRICS_SCRAPE_WINDOW_SECONDS
-    from leader.nodes import circuit_is_open
     data = await get_prometheus_metrics(METRICS_SCRAPE_WINDOW_SECONDS)
     data["circuit_breaker_open"] = await circuit_is_open()
     registry = CollectorRegistry()
@@ -429,7 +431,6 @@ async def resume_interrupted_runs() -> None:
     Results written during the leadership gap are collected naturally on the first
     poll cycle of wait_for_results_node.
     """
-    from shared.db import get_interrupted_leader_runs
     runs = await get_interrupted_leader_runs()
     if not runs:
         return
@@ -469,7 +470,6 @@ async def run_leader_election():
 
 async def run_server():
     """Run FastAPI server."""
-    import uvicorn
     config = uvicorn.Config(
         app,
         host="0.0.0.0",

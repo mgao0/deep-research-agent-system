@@ -15,7 +15,7 @@ from typing import TypedDict, List, Optional, Any
 from shared.llm import get_llm
 from shared.models import (
     FailureReason, Confidence, RunStatus, ResultType, AgentRole,
-    MAX_PARALLEL_SUB_AGENTS, MAX_RETRIES,
+    MAX_PARALLEL_SUB_AGENTS, MAX_SUB_AGENTS_PER_RUN, MAX_RETRIES,
     POLL_INTERVAL_SECONDS, SUB_AGENT_TIMEOUT_SECONDS,
     CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS,
     MAX_TOKENS_DECOMPOSE, MAX_TOKENS_DECOMPOSE_TASK, MAX_TOKENS_SYNTHESIZE,
@@ -25,6 +25,7 @@ from shared.db import (
     count_task_attempts, count_recent_service_down,
     get_results_for_run_ids, insert_runs_batch, now,
 )
+from leader.spawn import spawn_sub_agent, spawn_k8s_job, get_failed_job_run_ids
 
 
 # ── State ──────────────────────────────────────────────────────────────────────
@@ -128,11 +129,7 @@ async def spawn_sub_agents_node(state: LeaderState) -> dict:
     Respects MAX_PARALLEL_SUB_AGENTS cap.
     Returns updated tracking maps.
     """
-    from leader.spawn import spawn_sub_agent
-
     sub_topics = state["sub_topics"]
-    leader_run_id = state["leader_run_id"]
-
     leader_run_id = state["leader_run_id"]
 
     if await circuit_is_open():
@@ -187,8 +184,6 @@ async def _handle_failure(
     spawned_run_ids: list,
 ) -> None:
     """Mark a sub-agent run failed then retry or decompose the task."""
-    from leader.spawn import spawn_sub_agent, spawn_k8s_job
-
     task_id = run_to_task.get(run_id)
     if not task_id:
         return
@@ -200,6 +195,10 @@ async def _handle_failure(
     # circuit breaker: skip retry if service is systemically down
     if await circuit_is_open():
         print(f"[Leader {leader_run_id[:8]}] Circuit open — not retrying")
+        return
+
+    if len(spawned_run_ids) >= MAX_SUB_AGENTS_PER_RUN:
+        print(f"[Leader {leader_run_id[:8]}] Hit MAX_SUB_AGENTS_PER_RUN={MAX_SUB_AGENTS_PER_RUN} — not retrying task {task_id}")
         return
 
     if attempt_count <= MAX_RETRIES:
@@ -251,8 +250,6 @@ async def wait_for_results_node(state: LeaderState) -> dict:
       - circuit breaker for systemic failures
       - reconciliation of results written during leader failover gap
     """
-    from leader.spawn import spawn_sub_agent
-
     leader_run_id = state["leader_run_id"]
 
     # Seed from checkpoint
@@ -279,7 +276,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
     # Pre-populate completed_results for runs that finished before this resume
     pre_completed = [
         r["run_id"] for r in all_db_runs
-        if r["status"] == "completed" and r["run_id"] not in collected_run_ids
+        if r["status"] == RunStatus.COMPLETED and r["run_id"] not in collected_run_ids
     ]
     if pre_completed:
         extra = await get_results_for_run_ids(pre_completed)
@@ -297,11 +294,10 @@ async def wait_for_results_node(state: LeaderState) -> dict:
 
         running_run_ids = [
             r["run_id"] for r in all_runs
-            if r["status"] == "running" and r["run_id"] in spawned_set
+            if r["status"] == RunStatus.RUNNING and r["run_id"] in spawned_set
         ]
 
         # ── 1. fast-fail: detect K8s pods that have already exited ────────────
-        from leader.spawn import get_failed_job_run_ids
         k8s_failed = set(await get_failed_job_run_ids(running_run_ids))
         for run_id in k8s_failed:
             await _handle_failure(
@@ -315,7 +311,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
         for r in all_runs:
             run_id = r["run_id"]
             if (
-                r["status"] == "running"
+                r["status"] == RunStatus.RUNNING
                 and run_id in spawned_set
                 and run_id not in k8s_failed      # already handled above
                 and r.get("timeout_at")
@@ -330,7 +326,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
         # ── 3. collect newly completed results ─────────────────────────────────
         newly_completed_ids = [
             r["run_id"] for r in all_runs
-            if r["status"] == "completed"
+            if r["status"] == RunStatus.COMPLETED
             and r["run_id"] not in collected_run_ids
             and r["run_id"] in spawned_set
         ]
@@ -343,7 +339,7 @@ async def wait_for_results_node(state: LeaderState) -> dict:
         # ── 4. check if all done ──────────────────────────────────────────────
         terminal_run_ids = {
             r["run_id"] for r in all_runs
-            if r["status"] in ("completed", "failed") and r["run_id"] in spawned_set
+            if r["status"] in (RunStatus.COMPLETED, RunStatus.FAILED) and r["run_id"] in spawned_set
         }
         if terminal_run_ids >= spawned_set:
             print(f"[Leader {leader_run_id[:8]}] All sub-agents terminal. Completed={len(completed_results)}")

@@ -17,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from shared.db import get_results_for_run_ids, get_sub_agent_runs
+from shared.models import RunStatus
 
 
 LEASE_DURATION_SECONDS  = int(os.environ.get("LEASE_DURATION_SECONDS",  "30"))
@@ -239,7 +240,7 @@ async def reconcile_after_failover(
 
     newly_completed_ids = [
         r["run_id"] for r in all_runs
-        if r["status"] == "completed"
+        if r["status"] == RunStatus.COMPLETED
         and r["run_id"] not in already_collected_run_ids
         and r["run_id"] in set(spawned_run_ids)
     ]
