@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     -- set by sub-agent on completion or self-caught failure
     -- leader backfills for K8s-killed pods
     status              TEXT        NOT NULL DEFAULT 'running'
-                                    CHECK (status IN ('running', 'completed', 'failed')),
+                                    CHECK (status IN ('running', 'completed', 'failed', 'cancelled')),
     completed_at        TIMESTAMPTZ,
     failure_reason      TEXT        CHECK (failure_reason IN (
                                         'rate_limit',

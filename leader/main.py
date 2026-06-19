@@ -26,7 +26,7 @@ from shared.db import (
     get_pool, close_pool, insert_run, now,
     get_admin_runs, get_run_timeline_data, get_prometheus_metrics,
     get_sub_agent_runs, get_interrupted_leader_runs,
-    complete_run_with_result, fail_run,
+    complete_run_with_result, fail_run, cancel_run,
 )
 from shared.models import (
     AgentRole, Confidence, ResultType, RunStatus,
@@ -221,6 +221,21 @@ async def get_status(leader_run_id: str):
             for r in runs
         ],
     }
+
+
+@app.post("/cancel/{leader_run_id}")
+async def cancel_research(leader_run_id: str):
+    """
+    Cancel a running research job.
+    Marks the leader run as cancelled so the wait loop exits without retrying,
+    then deletes all live sub-agent K8s Jobs.
+    """
+    from leader.spawn import get_all_running_job_names
+    cancelled = await cancel_run(leader_run_id)
+    if not cancelled:
+        raise HTTPException(status_code=404, detail="run not found or already terminal")
+    deleted = await get_all_running_job_names(leader_run_id)
+    return {"cancelled": leader_run_id, "jobs_deleted": deleted}
 
 
 # ── Admin endpoints ───────────────────────────────────────────────────────────

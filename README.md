@@ -34,6 +34,7 @@ See `db/schema.sql` for full schema.
 
 - `POST /research` — submit a query, returns `run_id` immediately
 - `GET /status/{run_id}` — poll for progress and final report
+- `POST /cancel/{run_id}` — cancel a running job; marks it `cancelled` and deletes sub-agent K8s Jobs
 - `GET /admin/status` — pod role (active/standby) and circuit breaker state
 - `GET /admin/runs` — recent leader runs with per-run sub-agent counts
 - `GET /timeline/{run_id}` — per-sub-agent timing, retry grouping, token stats
@@ -60,7 +61,7 @@ Sub-agent Jobs are created dynamically by the leader — no separate deployment 
 python tools/research.py submit "your query"
 python tools/research.py status <run_id>
 python tools/research.py logs <run_id>
-python tools/research.py kill <run_id>
+python tools/research.py cancel <run_id>
 python tools/research.py circuit
 ```
 
@@ -103,6 +104,7 @@ export LEADER_URL=http://<external-ip>:8080
 | Rate limit | Sub-agent self-reports | Retry with exponential backoff |
 | Service down | Sub-agent self-reports | Circuit breaker — pause spawning new agents |
 | Leader crash | K8s liveness probe + lease expiry | Standby acquires lease, reconciles result store, resumes |
+| User cancellation | `POST /cancel/{run_id}` | Marks run `cancelled`, deletes sub-agent Jobs; wait loop exits without retrying |
 
 ## Observability
 

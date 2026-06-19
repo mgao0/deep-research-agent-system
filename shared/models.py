@@ -94,9 +94,10 @@ class Confidence:
 
 
 class RunStatus:
-    RUNNING   = "running"
-    COMPLETED = "completed"
-    FAILED    = "failed"
+    RUNNING    = "running"
+    COMPLETED  = "completed"
+    FAILED     = "failed"
+    CANCELLED  = "cancelled"
 
 
 class ResultType:

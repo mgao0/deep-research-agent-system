@@ -23,7 +23,7 @@ from shared.models import (
 from shared.db import (
     get_sub_agent_runs, fail_run,
     count_task_attempts, count_recent_service_down,
-    get_results_for_run_ids, insert_runs_batch, now,
+    get_results_for_run_ids, insert_runs_batch, now, get_pool,
 )
 from leader.spawn import spawn_sub_agent, spawn_k8s_job, get_failed_job_run_ids
 
@@ -288,6 +288,15 @@ async def wait_for_results_node(state: LeaderState) -> dict:
 
     while True:
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+        # exit immediately if someone cancelled this run via POST /cancel
+        pool = await get_pool()
+        leader_status = await pool.fetchval(
+            "SELECT status FROM agent_runs WHERE run_id = $1", leader_run_id
+        )
+        if leader_status == RunStatus.CANCELLED:
+            print(f"[Leader {leader_run_id[:8]}] Run cancelled — stopping wait loop")
+            break
 
         all_runs = await get_sub_agent_runs(leader_run_id)
         spawned_set = set(spawned_run_ids)

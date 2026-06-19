@@ -9,7 +9,7 @@ Usage:
   python tools/research.py submit "query"
   python tools/research.py status <run_id>
   python tools/research.py logs <run_id>
-  python tools/research.py kill <run_id>
+  python tools/research.py cancel <run_id>
   python tools/research.py circuit
 
 Configure leader URL:
@@ -179,30 +179,17 @@ def logs(run_id, tail):
         ])
 
 
-# ── kill ───────────────────────────────────────────────────────────────────────
+# ── cancel ─────────────────────────────────────────────────────────────────────
 
 @cli.command()
 @click.argument("run_id")
-@click.confirmation_option(prompt="Delete all running sub-agent jobs for this run?")
-def kill(run_id):
-    """Delete all running sub-agent K8s Jobs for a run."""
-    data       = api("GET", f"/status/{run_id}")
-    running_sa = [sa for sa in data.get("sub_agents", []) if sa["status"] == "running"]
-
-    if not running_sa:
-        click.echo("no running sub-agents to kill.")
-        return
-
-    for sa in running_sa:
-        job_name = f"sub-agent-{sa['run_id'][:8]}"
-        result   = subprocess.run(
-            ["kubectl", "delete", "job", job_name, "-n", NAMESPACE],
-            capture_output=True, text=True,
-        )
-        if result.returncode == 0:
-            click.secho(f"  ✓ deleted {job_name}", fg="green")
-        else:
-            click.secho(f"  ✗ {job_name}: {result.stderr.strip()}", fg="red")
+@click.confirmation_option(prompt="Cancel this research run and delete all sub-agent jobs?")
+def cancel(run_id):
+    """Cancel a running research job. Marks it cancelled and deletes sub-agent K8s Jobs."""
+    data = api("POST", f"/cancel/{run_id}")
+    click.secho(f"  ✓ cancelled {data['cancelled']}", fg="green")
+    for job in data.get("jobs_deleted", []):
+        click.secho(f"  ✓ deleted {job}", fg="green")
 
 
 # ── circuit ────────────────────────────────────────────────────────────────────

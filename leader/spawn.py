@@ -84,6 +84,52 @@ async def get_failed_job_run_ids(run_ids: list[str]) -> list[str]:
     ]
 
 
+async def get_all_running_job_names(leader_run_id: str) -> list[str]:
+    """
+    Delete all running sub-agent K8s Jobs for a leader run.
+    Returns the list of job names deleted.
+    Used by the cancel endpoint — jobs are removed so no new pods start.
+    """
+    from kubernetes import client as k8s_client, config as k8s_config
+    import asyncio
+
+    try:
+        k8s_config.load_incluster_config()
+    except Exception:
+        k8s_config.load_kube_config()
+
+    batch_v1 = k8s_client.BatchV1Api()
+    namespace = os.environ.get("K8S_NAMESPACE", "research")
+    loop = asyncio.get_event_loop()
+
+    try:
+        jobs = await loop.run_in_executor(
+            None,
+            lambda: batch_v1.list_namespaced_job(
+                namespace,
+                label_selector=f"app=sub-agent,parent-run-id={leader_run_id[:8]}",
+            ),
+        )
+    except Exception as e:
+        print(f"[Leader] Failed to list jobs for cancel: {e}")
+        return []
+
+    deleted = []
+    for job in jobs.items:
+        try:
+            await loop.run_in_executor(
+                None,
+                lambda j=job: batch_v1.delete_namespaced_job(
+                    j.metadata.name, namespace,
+                    body=k8s_client.V1DeleteOptions(propagation_policy="Foreground"),
+                ),
+            )
+            deleted.append(job.metadata.name)
+        except Exception as e:
+            print(f"[Leader] Failed to delete job {job.metadata.name}: {e}")
+    return deleted
+
+
 async def spawn_k8s_job(run_id: str, task_id: str, task_description: str, thread_id: str, parent_run_id: str) -> None:
     """Spawn a K8s Job for the sub-agent."""
     await _spawn_k8s_job(run_id, task_id, task_description, thread_id, parent_run_id)
@@ -111,14 +157,14 @@ async def _spawn_k8s_job(run_id: str, task_id: str, task_description: str, threa
         metadata=k8s_client.V1ObjectMeta(
             name=job_name,
             namespace=namespace,
-            labels={"app": "sub-agent", "run-id": run_id[:8]},
+            labels={"app": "sub-agent", "run-id": run_id[:8], "parent-run-id": parent_run_id[:8]},
         ),
         spec=k8s_client.V1JobSpec(
             backoff_limit=0,                          # no K8s retry — leader handles retry
             active_deadline_seconds=SUB_AGENT_TIMEOUT_SECONDS,
             template=k8s_client.V1PodTemplateSpec(
                 metadata=k8s_client.V1ObjectMeta(
-                    labels={"app": "sub-agent", "run-id": run_id[:8]},
+                    labels={"app": "sub-agent", "run-id": run_id[:8], "parent-run-id": parent_run_id[:8]},
                 ),
                 spec=k8s_client.V1PodSpec(
                     restart_policy="Never",
