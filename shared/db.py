@@ -262,27 +262,27 @@ async def count_recent_service_down(window_seconds: int = 60) -> int:
 async def get_prometheus_metrics(circuit_window_seconds: int = 60, scrape_window_seconds: int = 30) -> dict:
     """Gather all data needed for the /metrics Prometheus endpoint."""
     pool = await get_pool()
-    w = f"{scrape_window_seconds} seconds"
+    sw = str(scrape_window_seconds)  # passed as number, concatenated in SQL
 
     leader_row = await pool.fetchrow(
         """
         SELECT
-            COUNT(*) FILTER (WHERE started_at   > now() - $1::interval)                          AS started,
-            COUNT(*) FILTER (WHERE completed_at > now() - $1::interval AND status = 'completed') AS completed,
-            COUNT(*) FILTER (WHERE completed_at > now() - $1::interval AND status = 'failed')    AS failed
+            COUNT(*) FILTER (WHERE started_at   > now() - ($1 || ' seconds')::interval)                          AS started,
+            COUNT(*) FILTER (WHERE completed_at > now() - ($1 || ' seconds')::interval AND status = 'completed') AS completed,
+            COUNT(*) FILTER (WHERE completed_at > now() - ($1 || ' seconds')::interval AND status = 'failed')    AS failed
         FROM agent_runs WHERE agent_role = 'leader'
         """,
-        w,
+        sw,
     )
     sa_row = await pool.fetchrow(
         """
         SELECT
-            COUNT(*) FILTER (WHERE started_at   > now() - $1::interval)                          AS started,
-            COUNT(*) FILTER (WHERE completed_at > now() - $1::interval AND status = 'completed') AS completed,
-            COUNT(*) FILTER (WHERE completed_at > now() - $1::interval AND status = 'failed')    AS failed
+            COUNT(*) FILTER (WHERE started_at   > now() - ($1 || ' seconds')::interval)                          AS started,
+            COUNT(*) FILTER (WHERE completed_at > now() - ($1 || ' seconds')::interval AND status = 'completed') AS completed,
+            COUNT(*) FILTER (WHERE completed_at > now() - ($1 || ' seconds')::interval AND status = 'failed')    AS failed
         FROM agent_runs WHERE agent_role = 'sub_agent'
         """,
-        w,
+        sw,
     )
 
     service_down_recent = int(await pool.fetchval(
@@ -295,21 +295,21 @@ async def get_prometheus_metrics(circuit_window_seconds: int = 60, scrape_window
     ) or 0)
 
     tokens_recent = int(await pool.fetchval(
-        "SELECT COALESCE(SUM(token_count), 0) FROM agent_results WHERE created_at > now() - $1::interval",
-        w,
+        "SELECT COALESCE(SUM(token_count), 0) FROM agent_results WHERE created_at > now() - ($1 || ' seconds')::interval",
+        sw,
     ) or 0)
 
     retries_recent = int(await pool.fetchval(
         """
         SELECT COUNT(*) FROM agent_runs a
         WHERE a.agent_role = 'sub_agent'
-          AND a.started_at > now() - $1::interval
+          AND a.started_at > now() - ($1 || ' seconds')::interval
           AND EXISTS (
               SELECT 1 FROM agent_runs b
               WHERE b.task_id = a.task_id AND b.started_at < a.started_at
           )
         """,
-        w,
+        sw,
     ) or 0)
 
     return {
