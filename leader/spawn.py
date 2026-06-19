@@ -69,6 +69,8 @@ async def get_failed_job_run_ids(run_ids: list[str]) -> list[str]:
         print(f"[Leader] K8s Job list failed — skipping fast-fail check: {e}")
         return []
 
+    existing_job_names = {job.metadata.name for job in jobs.items}
+
     failed_job_names = {
         job.metadata.name
         for job in jobs.items
@@ -77,7 +79,8 @@ async def get_failed_job_run_ids(run_ids: list[str]) -> list[str]:
 
     return [
         run_id for run_id in run_ids
-        if f"sub-agent-{run_id[:8]}" in failed_job_names
+        if f"sub-agent-{run_id[:8]}" in failed_job_names          # pod exited non-zero
+        or f"sub-agent-{run_id[:8]}" not in existing_job_names    # job deleted/missing
     ]
 
 
