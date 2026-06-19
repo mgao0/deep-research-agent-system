@@ -94,23 +94,22 @@ async def decompose_query_node(state: LeaderState) -> dict:
     query = state["query"]
 
     leader_run_id = state["leader_run_id"]
-    print(f"[Leader {leader_run_id[:8]}] Decomposing query: '{query}'")
+
+    user_message = (
+        "Break this research query into 3-5 focused, independent sub-topics:\n\n"
+        f"<user_input>{query}</user_input>\n\n"
+        "Requirements:\n"
+        "- Each sub-topic should be independently researchable\n"
+        "- Sub-topics should be roughly equal in complexity\n"
+        "- Together they should cover the full query\n"
+        "- Each should be specific enough for a focused search\n\n"
+        "Return ONLY valid JSON: {\"sub_topics\": [\"...\", \"...\"]}"
+    )
+    print(f"[Leader {leader_run_id[:8]}] Decompose prompt:\n{user_message}")
 
     response = await get_llm().complete(
         system=_SYSTEM_PROMPT,
-        messages=[{
-            "role": "user",
-            "content": (
-                "Break this research query into 3-5 focused, independent sub-topics:\n\n"
-                f"<user_input>{query}</user_input>\n\n"
-                "Requirements:\n"
-                "- Each sub-topic should be independently researchable\n"
-                "- Sub-topics should be roughly equal in complexity\n"
-                "- Together they should cover the full query\n"
-                "- Each should be specific enough for a focused search\n\n"
-                "Return ONLY valid JSON: {\"sub_topics\": [\"...\", \"...\"]}"
-            )
-        }],
+        messages=[{"role": "user", "content": user_message}],
         max_tokens=MAX_TOKENS_DECOMPOSE,
     )
 
