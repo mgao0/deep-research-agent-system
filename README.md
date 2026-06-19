@@ -108,7 +108,7 @@ export LEADER_URL=http://<external-ip>:8080
 
 ## Observability
 
-Six Prometheus metrics emitted at `GET /metrics` and forwarded to Google Managed Prometheus via the `PodMonitoring` resource in `k8s/monitoring.yaml`. All metrics are gauges over the scrape window (default 30 s); use `sum_over_time()` in Cloud Monitoring to aggregate longer-range totals.
+Six Prometheus metrics emitted at `GET /metrics` and forwarded to Google Managed Prometheus via the `PodMonitoring` resource in `k8s/monitoring.yaml`. All metrics are gauges over the scrape window (default 30 s); use `sum_over_time()` in Cloud Monitoring to aggregate longer-range totals. Only the active leader pod emits metrics — the standby returns an empty response to avoid double-counting from the shared DB.
 
 | Metric | Labels | Description |
 |---|---|---|

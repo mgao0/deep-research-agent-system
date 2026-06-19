@@ -29,7 +29,7 @@ metadata:
   name: leader-metrics
   namespace: research
 spec:
-  # scrape ALL leader pods (both active and standby) — GMP adds pod/instance labels
+  # scrape all leader pods — standby returns empty /metrics to avoid double-counting
   selector:
     matchLabels:
       app: leader-agent
