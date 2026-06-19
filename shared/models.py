@@ -20,6 +20,9 @@ CIRCUIT_BREAKER_WINDOW_SECONDS = int(os.environ.get("CIRCUIT_BREAKER_WINDOW_SECO
 CIRCUIT_BREAKER_THRESHOLD = int(os.environ.get("CIRCUIT_BREAKER_THRESHOLD", "3"))
 CIRCUIT_BREAKER_COOLDOWN_SECONDS = int(os.environ.get("CIRCUIT_BREAKER_COOLDOWN_SECONDS", "120"))
 
+# must match the interval in k8s/monitoring.yaml so the gauge reflects one scrape window
+METRICS_SCRAPE_WINDOW_SECONDS = int(os.environ.get("METRICS_SCRAPE_WINDOW_SECONDS", "30"))
+
 
 # ── Agent state types ──────────────────────────────────────────────────────────
 

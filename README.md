@@ -106,18 +106,16 @@ export LEADER_URL=http://<external-ip>:8080
 
 ## Observability
 
-Six Prometheus metrics emitted at `GET /metrics` and forwarded to Google Managed Prometheus via the `PodMonitoring` resource in `k8s/monitoring.yaml`:
+Six Prometheus metrics emitted at `GET /metrics` and forwarded to Google Managed Prometheus via the `PodMonitoring` resource in `k8s/monitoring.yaml`. All metrics are gauges over the scrape window (default 30 s); use `sum_over_time()` in Cloud Monitoring to aggregate longer-range totals.
 
-| Metric | Type | Description |
+| Metric | Labels | Description |
 |---|---|---|
-| `research_leader_runs_started` | Counter | Leader runs ever submitted (all time) |
-| `research_leader_runs_total{status}` | Counter | Terminal leader runs by status (completed/failed) |
-| `research_sub_agents_started` | Counter | Sub-agent runs ever submitted (all time) |
-| `research_sub_agents_total{status}` | Counter | Terminal sub-agent runs by status |
-| `research_circuit_breaker_open` | Gauge | 1 if circuit breaker is open, 0 if closed |
-| `research_service_down_recent` | Gauge | `service_down` failures in the circuit breaker window |
-| `research_tokens_consumed_total` | Counter | Cumulative LLM tokens consumed |
-| `research_sub_agent_retries_total` | Counter | Cumulative sub-agent retry attempts |
+| `research_leader_runs` | `status=started\|completed\|failed` | Leader runs per scrape window |
+| `research_sub_agent_runs` | `status=started\|completed\|failed` | Sub-agent runs per scrape window |
+| `research_circuit_breaker_open` | — | 1 if circuit breaker is open, 0 if closed |
+| `research_service_down_recent` | — | `service_down` failures in the circuit breaker window |
+| `research_tokens_consumed` | — | LLM tokens consumed per scrape window |
+| `research_sub_agent_retries` | — | Sub-agent retry attempts per scrape window |
 
 ## Security
 
