@@ -343,8 +343,8 @@ async def get_prometheus_metrics(scrape_window_seconds: int = 30) -> dict:
     ) or 0)
 
     return {
-        "leader":              {s: int(leader_row[s]) for s in ("started", "completed", "failed")},
-        "sub_agents":          {s: int(sa_row[s])     for s in ("started", "completed", "failed")},
+        "leader":   {s: int(leader_row[s]) for s in ("started", "completed", "failed")},
+        "sub_agents": {s: int(sa_row[s])   for s in ("started", "completed", "failed")},
         "service_down_recent": service_down_recent,
         "tokens_recent":       tokens_recent,
         "retries_recent":      retries_recent,

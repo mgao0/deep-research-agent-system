@@ -435,9 +435,11 @@ class _ResearchCollector:
 @app.get("/metrics")
 async def metrics():
     """
-    Prometheus metrics endpoint.
-    Scrape with: prometheus.yml scrape_config target pointing at this pod/service.
+    Prometheus metrics endpoint — only the active leader emits metrics.
+    Standby returns empty to avoid double-counting from the shared DB.
     """
+    if not _is_active_leader:
+        return Response(content="", media_type=CONTENT_TYPE_LATEST)
     data = await get_prometheus_metrics(METRICS_SCRAPE_WINDOW_SECONDS)
     data["circuit_breaker_open"] = await circuit_is_open()
     registry = CollectorRegistry()
