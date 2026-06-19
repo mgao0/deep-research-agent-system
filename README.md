@@ -8,7 +8,7 @@ A multi-agent deep research system using LangGraph, Postgres, and GKE.
 |---|---|
 | [Design Document](docs/design.md) | Framework selection, DB design, orchestration, data models, operability, security |
 | [Presentation Slides](deep_research_slides.pptx) | Visual deck covering architecture, trade-offs, and key design decisions |
-| [Demo Video](https://drive.google.com/file/d/1L_HxHnkD-K9uJ4NKuksAAftoPZ7kUO_g/view?usp=sharing) | End-to-end walkthrough of the running system |
+| [Demo Video](https://drive.google.com/file/d/1fIOoWyvjgDABp8aba28AjahmRVt-VdAi/view?usp=drive_link) | End-to-end walkthrough of the running system |
 
 > **Scope** — This project is deliberately focused on the **infrastructure and DevOps layer**: high availability, failure detection, leader election, K8s orchestration, observability, and operational correctness. The agent intelligence (prompt quality, research depth, result accuracy) is intentionally kept minimal — the goal is to demonstrate how a production-grade agentic system is *operated*, not how it *reasons*.
 
