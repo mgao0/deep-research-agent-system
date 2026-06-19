@@ -131,6 +131,13 @@ async def _run_research_graph(leader_run_id: str, thread_id: str, query: str) ->
                 initial_leader_state(query, leader_run_id),
                 config=config,
             )
+        pool = await get_pool()
+        current_status = await pool.fetchval(
+            "SELECT status FROM agent_runs WHERE run_id = $1", leader_run_id
+        )
+        if current_status == RunStatus.CANCELLED:
+            print(f"[Leader] Run {leader_run_id[:8]} cancelled — skipping completion")
+            return
         final_report = result.get("final_report") or "No report generated"
         await complete_run_with_result(
             run_id=leader_run_id,

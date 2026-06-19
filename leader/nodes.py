@@ -388,6 +388,16 @@ async def synthesize_node(state: LeaderState) -> dict:
     Leader synthesizes all sub-agent results into a final coherent report.
     Surfaces contradictions and low-confidence findings explicitly.
     """
+    leader_run_id = state["leader_run_id"]
+
+    pool = await get_pool()
+    current_status = await pool.fetchval(
+        "SELECT status FROM agent_runs WHERE run_id = $1", leader_run_id
+    )
+    if current_status == RunStatus.CANCELLED:
+        print(f"[Leader {leader_run_id[:8]}] Run cancelled — skipping synthesize")
+        return {"final_report": None}
+
     query = state["query"]
     results = state["completed_results"]
 
