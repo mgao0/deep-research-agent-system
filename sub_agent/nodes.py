@@ -145,6 +145,7 @@ async def llm_reasoning_node(state: SubAgentState) -> dict:
                 "Be explicit about uncertainty and knowledge limitations."
             )
 
+        print(f"[Sub-agent] Reasoning prompt:\n{prompt}")
         response = await get_llm().complete(
             system=_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": prompt}],
@@ -209,6 +210,7 @@ async def summarize_node(state: SubAgentState) -> dict:
             '{"summary": "...", "confidence": "high|medium|low"}'
         )
 
+        print(f"[Sub-agent] Summarize prompt:\n{prompt}")
         response = await get_llm().complete(
             system=_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": prompt}],
