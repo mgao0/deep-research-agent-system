@@ -40,15 +40,24 @@ _is_active_leader = False
 
 # ── FastAPI app ────────────────────────────────────────────────────────────────
 
+_election_task: asyncio.Task | None = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _is_ready
     await get_pool()
     _is_ready = True
     yield
-    # runs when uvicorn receives SIGTERM — guaranteed before process exits
-    # patch to standby BEFORE releasing the lease so the new pod never races
-    # in and labels itself active while this pod still shows active
+    # Cancel the election loop first so it cannot re-acquire the lease
+    # after we release it (the background task would otherwise grab the
+    # newly-cleared lease before the process exits).
+    if _election_task is not None:
+        _election_task.cancel()
+        try:
+            await _election_task
+        except asyncio.CancelledError:
+            pass
     if _is_active_leader:
         await patch_pod_role(POD_NAME, "standby")
         await release_lease(POD_NAME)
@@ -473,10 +482,13 @@ async def run_server():
 
 async def main():
     """Start both the FastAPI server and leader election concurrently."""
-    await asyncio.gather(
-        run_server(),
-        run_leader_election(),
-    )
+    global _election_task
+    _election_task = asyncio.create_task(run_leader_election())
+    await run_server()
+    # server has exited (SIGTERM received) — lifespan cleanup has already
+    # cancelled _election_task, but cancel again in case lifespan didn't run
+    if not _election_task.done():
+        _election_task.cancel()
 
 
 if __name__ == "__main__":
