@@ -340,10 +340,9 @@ async def get_timeline(leader_run_id: str):
 class _ResearchCollector:
     """Prometheus custom collector: queries DB on every scrape."""
 
-    def __init__(self, data: dict, circuit_threshold: int, circuit_window: int, scrape_window: int):
+    def __init__(self, data: dict, circuit_threshold: int, scrape_window: int):
         self._d  = data
         self._threshold = circuit_threshold
-        self._window    = circuit_window
         self._scrape_window = scrape_window
 
     def collect(self):
@@ -375,12 +374,12 @@ class _ResearchCollector:
             "research_circuit_breaker_open",
             "1 if circuit breaker is open (service systemically down), 0 if closed",
         )
-        g.add_metric([], 1.0 if d["service_down_recent"] >= self._threshold else 0.0)
+        g.add_metric([], 1.0 if d["cb_failures"] >= self._threshold else 0.0)
         yield g
 
         g = GaugeMetricFamily(
             "research_service_down_recent",
-            f"service_down failures in the last {self._window}s (circuit breaker window)",
+            f"service_down failures in the last {w}s",
         )
         g.add_metric([], d["service_down_recent"])
         yield g
@@ -409,9 +408,9 @@ async def metrics():
     Scrape with: prometheus.yml scrape_config target pointing at this pod/service.
     """
     from shared.models import CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS, METRICS_SCRAPE_WINDOW_SECONDS
-    data = await get_prometheus_metrics(CIRCUIT_BREAKER_WINDOW_SECONDS, METRICS_SCRAPE_WINDOW_SECONDS)
+    data = await get_prometheus_metrics(METRICS_SCRAPE_WINDOW_SECONDS, CIRCUIT_BREAKER_WINDOW_SECONDS)
     registry = CollectorRegistry()
-    registry.register(_ResearchCollector(data, CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS, METRICS_SCRAPE_WINDOW_SECONDS))
+    registry.register(_ResearchCollector(data, CIRCUIT_BREAKER_THRESHOLD, METRICS_SCRAPE_WINDOW_SECONDS))
     return Response(content=generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 

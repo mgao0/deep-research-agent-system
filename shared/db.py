@@ -259,7 +259,7 @@ async def count_recent_service_down(window_seconds: int = 60) -> int:
     )
 
 
-async def get_prometheus_metrics(circuit_window_seconds: int = 60, scrape_window_seconds: int = 30) -> dict:
+async def get_prometheus_metrics(scrape_window_seconds: int = 30, circuit_window_seconds: int = 60) -> dict:
     """Gather all data needed for the /metrics Prometheus endpoint."""
     pool = await get_pool()
     sw = str(scrape_window_seconds)  # passed as number, concatenated in SQL
@@ -285,13 +285,23 @@ async def get_prometheus_metrics(circuit_window_seconds: int = 60, scrape_window
         sw,
     )
 
-    service_down_recent = int(await pool.fetchval(
+    # circuit_breaker_open uses its own CB window; service_down_recent uses scrape window like all other gauges
+    cb_failures = int(await pool.fetchval(
         """
         SELECT COUNT(*) FROM agent_runs
         WHERE failure_reason = 'service_down'
           AND completed_at   > now() - ($1 || ' seconds')::interval
         """,
         str(circuit_window_seconds),
+    ) or 0)
+
+    service_down_recent = int(await pool.fetchval(
+        """
+        SELECT COUNT(*) FROM agent_runs
+        WHERE failure_reason = 'service_down'
+          AND completed_at   > now() - ($1 || ' seconds')::interval
+        """,
+        sw,
     ) or 0)
 
     tokens_recent = int(await pool.fetchval(
@@ -315,6 +325,7 @@ async def get_prometheus_metrics(circuit_window_seconds: int = 60, scrape_window
     return {
         "leader":              {s: int(leader_row[s]) for s in ("started", "completed", "failed")},
         "sub_agents":          {s: int(sa_row[s])     for s in ("started", "completed", "failed")},
+        "cb_failures":         cb_failures,
         "service_down_recent": service_down_recent,
         "tokens_recent":       tokens_recent,
         "retries_recent":      retries_recent,
