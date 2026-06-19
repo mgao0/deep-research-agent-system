@@ -214,19 +214,13 @@ async def admin_status():
     Current system state: pod role, circuit breaker, active run count.
     Useful for a quick health check without needing kubectl.
     """
-    from shared.db import count_recent_service_down
-    from shared.models import CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS
-
-    recent_failures = await count_recent_service_down(CIRCUIT_BREAKER_WINDOW_SECONDS)
+    from leader.nodes import circuit_is_open
 
     return {
         "pod":  POD_NAME,
         "role": "active" if _is_active_leader else "standby",
         "circuit_breaker": {
-            "open":                  recent_failures >= CIRCUIT_BREAKER_THRESHOLD,
-            "recent_service_down":   recent_failures,
-            "threshold":             CIRCUIT_BREAKER_THRESHOLD,
-            "window_seconds":        CIRCUIT_BREAKER_WINDOW_SECONDS,
+            "open": await circuit_is_open(),
         },
     }
 
@@ -340,9 +334,8 @@ async def get_timeline(leader_run_id: str):
 class _ResearchCollector:
     """Prometheus custom collector: queries DB on every scrape."""
 
-    def __init__(self, data: dict, circuit_threshold: int, scrape_window: int):
+    def __init__(self, data: dict, scrape_window: int):
         self._d  = data
-        self._threshold = circuit_threshold
         self._scrape_window = scrape_window
 
     def collect(self):
@@ -374,7 +367,7 @@ class _ResearchCollector:
             "research_circuit_breaker_open",
             "1 if circuit breaker is open (service systemically down), 0 if closed",
         )
-        g.add_metric([], 1.0 if d["cb_failures"] >= self._threshold else 0.0)
+        g.add_metric([], 1.0 if d["circuit_breaker_open"] else 0.0)
         yield g
 
         g = GaugeMetricFamily(
@@ -407,10 +400,12 @@ async def metrics():
     Prometheus metrics endpoint.
     Scrape with: prometheus.yml scrape_config target pointing at this pod/service.
     """
-    from shared.models import CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_WINDOW_SECONDS, METRICS_SCRAPE_WINDOW_SECONDS
-    data = await get_prometheus_metrics(METRICS_SCRAPE_WINDOW_SECONDS, CIRCUIT_BREAKER_WINDOW_SECONDS)
+    from shared.models import METRICS_SCRAPE_WINDOW_SECONDS
+    from leader.nodes import circuit_is_open
+    data = await get_prometheus_metrics(METRICS_SCRAPE_WINDOW_SECONDS)
+    data["circuit_breaker_open"] = await circuit_is_open()
     registry = CollectorRegistry()
-    registry.register(_ResearchCollector(data, CIRCUIT_BREAKER_THRESHOLD, METRICS_SCRAPE_WINDOW_SECONDS))
+    registry.register(_ResearchCollector(data, METRICS_SCRAPE_WINDOW_SECONDS))
     return Response(content=generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 
