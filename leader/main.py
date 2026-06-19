@@ -281,6 +281,7 @@ async def admin_runs(limit: int = 20):
                     "completed": r["completed"],
                     "failed":    r["failed"],
                     "running":   r["running"],
+                    "cancelled": r["cancelled"],
                 },
             }
             for r in runs

@@ -225,7 +225,8 @@ async def get_admin_runs(limit: int = 20) -> list[dict]:
             COUNT(sa.run_id)                                            AS total,
             COUNT(sa.run_id) FILTER (WHERE sa.status = 'completed')    AS completed,
             COUNT(sa.run_id) FILTER (WHERE sa.status = 'failed')       AS failed,
-            COUNT(sa.run_id) FILTER (WHERE sa.status = 'running')      AS running
+            COUNT(sa.run_id) FILTER (WHERE sa.status = 'running')      AS running,
+            COUNT(sa.run_id) FILTER (WHERE sa.status = 'cancelled')    AS cancelled
         FROM agent_runs r
         LEFT JOIN agent_runs sa ON sa.parent_run_id = r.run_id
         WHERE r.agent_role = 'leader'
