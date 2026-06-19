@@ -121,8 +121,8 @@ async def fail_run(
 
 async def cancel_run(run_id: str) -> bool:
     """
-    Mark a leader run as cancelled. Returns True if it was still running.
-    Sub-agent rows are left as-is; the wait loop exits on seeing cancelled status.
+    Mark a leader run and all its running sub-agents as cancelled.
+    Returns True if the leader run was still running (i.e. cancel took effect).
     """
     pool = await get_pool()
     result = await pool.execute(
@@ -134,7 +134,18 @@ async def cancel_run(run_id: str) -> bool:
         """,
         run_id,
     )
-    return result == "UPDATE 1"
+    if result != "UPDATE 1":
+        return False
+    await pool.execute(
+        """
+        UPDATE agent_runs
+        SET status       = 'cancelled',
+            completed_at = now()
+        WHERE parent_run_id = $1 AND status = 'running'
+        """,
+        run_id,
+    )
+    return True
 
 
 async def get_interrupted_leader_runs() -> list[dict]:
