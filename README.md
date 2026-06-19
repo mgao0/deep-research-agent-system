@@ -110,9 +110,9 @@ Six Prometheus metrics emitted at `GET /metrics` and forwarded to Google Managed
 
 | Metric | Type | Description |
 |---|---|---|
-| `research_leader_runs_active` | Gauge | Leader runs currently in progress |
+| `research_leader_runs_started` | Counter | Leader runs ever submitted (all time) |
 | `research_leader_runs_total{status}` | Counter | Terminal leader runs by status (completed/failed) |
-| `research_sub_agents_active` | Gauge | Sub-agent runs currently in progress |
+| `research_sub_agents_started` | Counter | Sub-agent runs ever submitted (all time) |
 | `research_sub_agents_total{status}` | Counter | Terminal sub-agent runs by status |
 | `research_circuit_breaker_open` | Gauge | 1 if circuit breaker is open, 0 if closed |
 | `research_service_down_recent` | Gauge | `service_down` failures in the circuit breaker window |

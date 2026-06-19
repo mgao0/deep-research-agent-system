@@ -13,9 +13,9 @@
 #   Metrics Explorer → search "prometheus.googleapis.com/research_"
 #
 # Metric names after ingestion (GMP prepends the prometheus namespace):
-#   prometheus.googleapis.com/research_leader_runs_active/gauge
+#   prometheus.googleapis.com/research_leader_runs_started/counter
 #   prometheus.googleapis.com/research_leader_runs_total/counter       {status="completed|failed"}
-#   prometheus.googleapis.com/research_sub_agents_active/gauge
+#   prometheus.googleapis.com/research_sub_agents_started/counter
 #   prometheus.googleapis.com/research_sub_agents_total/counter        {status="completed|failed"}
 #   prometheus.googleapis.com/research_circuit_breaker_open/gauge
 #   prometheus.googleapis.com/research_service_down_recent/gauge

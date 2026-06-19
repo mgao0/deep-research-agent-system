@@ -349,12 +349,12 @@ class _ResearchCollector:
         d = self._d
 
         # ── Leader runs ─────────────────────────────────────────────────────────
-        g = GaugeMetricFamily(
-            "research_leader_runs_active",
-            "Leader runs currently in progress",
+        c = CounterMetricFamily(
+            "research_leader_runs_started",
+            "Leader runs ever submitted (all time)",
         )
-        g.add_metric([], d["runs_by_status"].get(RunStatus.RUNNING, 0))
-        yield g
+        c.add_metric([], sum(d["runs_by_status"].values()))
+        yield c
 
         c = CounterMetricFamily(
             "research_leader_runs_total",
@@ -366,12 +366,12 @@ class _ResearchCollector:
         yield c
 
         # ── Sub-agent runs ──────────────────────────────────────────────────────
-        g = GaugeMetricFamily(
-            "research_sub_agents_active",
-            "Sub-agent runs currently in progress",
+        c = CounterMetricFamily(
+            "research_sub_agents_started",
+            "Sub-agent runs ever submitted (all time)",
         )
-        g.add_metric([], d["sub_agents_by_status"].get(RunStatus.RUNNING, 0))
-        yield g
+        c.add_metric([], sum(d["sub_agents_by_status"].values()))
+        yield c
 
         c = CounterMetricFamily(
             "research_sub_agents_total",
